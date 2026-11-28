@@ -5546,26 +5546,27 @@ const handleAttackDeclare = async (
         </div>
       )}
 
-      {/* ================= 山札全確認モーダル（墓地と同じ横並びカードUI） ================= */}
+      {/* ================= 山札全確認モーダル（全画面・特大横スライドUI） ================= */}
       {!isSpectator && deckSearchOpen && (
         <div
           onClick={() => {
             setDeckSearchOpen(false);
             setSelectedDeckCard(null);
           }}
-          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-amber-400/70 rounded-2xl p-4 max-w-4xl w-full max-h-[90vh] overflow-y-auto flex flex-col space-y-3 shadow-2xl"
+            className="bg-slate-900 border-2 border-amber-400/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
           >
-            <div className="flex justify-between items-center">
+            {/* ヘッダー */}
+            <div className="flex justify-between items-center shrink-0">
               <div>
-                <h3 className="font-extrabold text-sm sm:text-base text-amber-300">
+                <h3 className="font-extrabold text-base sm:text-lg text-amber-300">
                   📚 山札の中身 ({deck.length}枚)
                 </h3>
-                <p className="text-[11px] text-slate-400">
-                  カードをタップすると拡大＆送り先ボタンが表示されます
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  横にスライドして確認 ／ タップすると送り先ボタンが出ます
                 </p>
               </div>
               <button
@@ -5573,16 +5574,17 @@ const handleAttackDeclare = async (
                   setDeckSearchOpen(false);
                   setSelectedDeckCard(null);
                 }}
-                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
               >
                 閉じる
               </button>
             </div>
 
+            {/* 特大カード横スライド一覧 */}
             {deck.length === 0 ? (
-              <p className="text-xs text-slate-400 py-8 text-center">山札にカードはありません</p>
+              <p className="text-sm text-slate-400 my-auto text-center">山札にカードはありません</p>
             ) : (
-              <div className="overflow-x-auto flex gap-2.5 py-2 items-center min-h-[124px]">
+              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
                 {deck.map((c) => {
                   const isPicked = selectedDeckCard?.instanceId === c.instanceId;
                   return (
@@ -5593,9 +5595,9 @@ const handleAttackDeclare = async (
                           prev?.instanceId === c.instanceId ? null : c
                         )
                       }
-                      className={`cursor-pointer rounded-xl p-1.5 border-2 flex flex-col items-center w-22 sm:w-26 shrink-0 transition ${
+                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] aspect-[5/7] shrink-0 transition ${
                         isPicked
-                          ? 'bg-amber-900/60 border-amber-400 scale-105'
+                          ? 'bg-amber-900/60 border-amber-400 ring-4 ring-amber-400/50 scale-[1.02]'
                           : 'bg-slate-800 border-slate-700 hover:border-slate-500'
                       }`}
                     >
@@ -5604,14 +5606,14 @@ const handleAttackDeclare = async (
                         <img
                           src={c.imageUrl}
                           alt={c.name}
-                          className="w-18 h-26 sm:w-20 sm:h-28 object-cover rounded border border-slate-600"
+                          className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
                         />
                       ) : (
-                        <div className="w-18 h-26 sm:w-20 sm:h-28 bg-slate-700 rounded flex items-center justify-center text-[10px] font-bold text-center p-1">
+                        <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
                           {c.name}
                         </div>
                       )}
-                      <span className="text-[10px] font-bold truncate w-full text-center mt-1">
+                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
                         {c.name}
                       </span>
                     </div>
@@ -5620,85 +5622,77 @@ const handleAttackDeclare = async (
               </div>
             )}
 
+            {/* 選択したカードの送り先バー */}
             {selectedDeckCard && (
-              <div className="bg-slate-950 border border-amber-400/60 rounded-xl p-3 space-y-3">
-                <div className="flex flex-col sm:flex-row items-center gap-3">
-                  {selectedDeckCard.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={selectedDeckCard.imageUrl}
-                      alt={selectedDeckCard.name}
-                      onClick={() =>
-                        setInspectCard({
-                          card: selectedDeckCard,
-                          ownerName: me?.name || '自分',
-                        })
-                      }
-                      className="cursor-pointer w-36 h-52 sm:w-44 sm:h-64 object-contain rounded-xl border-2 border-amber-400/80 bg-slate-900 shadow-xl shrink-0"
-                    />
-                  ) : (
-                    <div className="w-36 h-52 bg-slate-800 rounded-xl flex items-center justify-center text-xs font-bold text-center p-2 shrink-0">
-                      {selectedDeckCard.name}
-                    </div>
-                  )}
-
-                  <div className="flex-1 w-full space-y-2">
-                    <div className="text-xs sm:text-sm font-extrabold text-amber-300">
-                      選択中：「{selectedDeckCard.name}」
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs font-bold">
-                      <button
-                        onClick={async () => {
-                          const target = selectedDeckCard;
-                          setSelectedDeckCard(null);
-                          await handleMoveFromDeckSearch(target, 'hand');
-                        }}
-                        className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
-                      >
-                        手札へ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedDeckCard;
-                          setSelectedDeckCard(null);
-                          await handleMoveFromDeckSearch(target, 'battleZone');
-                        }}
-                        className="py-2 bg-amber-600 hover:bg-amber-500 rounded-lg"
-                      >
-                        場に出す
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedDeckCard;
-                          setSelectedDeckCard(null);
-                          await handleMoveFromDeckSearch(target, 'mana');
-                        }}
-                        className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
-                      >
-                        マナへ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedDeckCard;
-                          setSelectedDeckCard(null);
-                          await handleMoveFromDeckSearch(target, 'graveyard');
-                        }}
-                        className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
-                      >
-                        墓地へ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedDeckCard;
-                          setSelectedDeckCard(null);
-                          await handleMoveFromDeckSearch(target, 'shields');
-                        }}
-                        className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg col-span-2 sm:col-span-2"
-                      >
-                        シールドへ(裏)
-                      </button>
-                    </div>
-                  </div>
+              <div className="bg-slate-950 border-2 border-amber-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
+                    選択中：「{selectedDeckCard.name}」
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInspectCard({
+                        card: selectedDeckCard,
+                        ownerName: me?.name || '自分',
+                      })
+                    }
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                  >
+                    🔍 さらに拡大
+                  </button>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5 text-xs font-extrabold">
+                  <button
+                    onClick={async () => {
+                      const target = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      await handleMoveFromDeckSearch(target, 'hand');
+                    }}
+                    className="py-2.5 bg-sky-600 hover:bg-sky-500 rounded-lg"
+                  >
+                    手札へ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      await handleMoveFromDeckSearch(target, 'battleZone');
+                    }}
+                    className="py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
+                  >
+                    場に出す
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      await handleMoveFromDeckSearch(target, 'mana');
+                    }}
+                    className="py-2.5 bg-lime-700 hover:bg-lime-600 rounded-lg"
+                  >
+                    マナへ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      await handleMoveFromDeckSearch(target, 'graveyard');
+                    }}
+                    className="py-2.5 bg-rose-800 hover:bg-rose-700 rounded-lg"
+                  >
+                    墓地へ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      await handleMoveFromDeckSearch(target, 'shields');
+                    }}
+                    className="py-2.5 bg-amber-800 hover:bg-amber-700 rounded-lg"
+                  >
+                    盾へ(裏)
+                  </button>
                 </div>
               </div>
             )}
@@ -5706,26 +5700,27 @@ const handleAttackDeclare = async (
         </div>
       )}
 
-      {/* ================= 自分のマナ一覧モーダル（墓地と同じ横並びカードUI） ================= */}
+      {/* ================= 自分のマナ一覧モーダル（全画面・特大横スライドUI） ================= */}
       {!isSpectator && manaListOpen && (
         <div
           onClick={() => {
             setManaListOpen(false);
             setSelectedManaCard(null);
           }}
-          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-lime-500/70 rounded-2xl p-4 max-w-4xl w-full max-h-[90vh] overflow-y-auto flex flex-col space-y-3 shadow-2xl"
+            className="bg-slate-900 border-2 border-lime-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
           >
-            <div className="flex justify-between items-center">
+            {/* ヘッダー */}
+            <div className="flex justify-between items-center shrink-0">
               <div>
-                <h3 className="font-extrabold text-sm sm:text-base text-lime-300">
+                <h3 className="font-extrabold text-base sm:text-lg text-lime-300">
                   {me?.name || '自分'}のマナ ({mana.length}枚 / 使用可能 {untappedManaCount}枚)
                 </h3>
-                <p className="text-[11px] text-slate-400">
-                  カードをタップすると拡大＆操作ボタンが表示されます
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  横にスライドして確認 ／ タップすると操作ボタンが出ます
                 </p>
               </div>
               <button
@@ -5733,16 +5728,17 @@ const handleAttackDeclare = async (
                   setManaListOpen(false);
                   setSelectedManaCard(null);
                 }}
-                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
               >
                 閉じる
               </button>
             </div>
 
+            {/* 特大カード横スライド一覧 */}
             {mana.length === 0 ? (
-              <p className="text-xs text-slate-400 py-8 text-center">マナにカードはありません</p>
+              <p className="text-sm text-slate-400 my-auto text-center">マナにカードはありません</p>
             ) : (
-              <div className="overflow-x-auto flex gap-2.5 py-2 items-center min-h-[124px]">
+              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
                 {mana.map((c) => {
                   const isPicked = selectedManaCard?.instanceId === c.instanceId;
                   return (
@@ -5753,34 +5749,34 @@ const handleAttackDeclare = async (
                           prev?.instanceId === c.instanceId ? null : c
                         )
                       }
-                      className={`cursor-pointer rounded-xl p-1.5 border-2 flex flex-col items-center w-22 sm:w-26 shrink-0 transition ${
+                      className={`relative cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] aspect-[5/7] shrink-0 transition ${
                         isPicked
-                          ? 'bg-lime-900/60 border-lime-400 scale-105'
+                          ? 'bg-lime-900/60 border-lime-400 ring-4 ring-lime-400/50 scale-[1.02]'
                           : 'bg-slate-800 border-slate-700 hover:border-slate-500'
                       }`}
                     >
-                      <div className="relative">
+                      <div className="relative w-full flex-1 min-h-0 flex items-center justify-center">
                         {c.imageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
                             src={c.imageUrl}
                             alt={c.name}
-                            className={`w-18 h-26 sm:w-20 sm:h-28 object-cover rounded border border-slate-600 ${
-                              c.tapped ? 'opacity-60' : ''
+                            className={`w-full h-full object-contain rounded-xl bg-slate-950 ${
+                              c.tapped ? 'opacity-55' : ''
                             }`}
                           />
                         ) : (
-                          <div className="w-18 h-26 sm:w-20 sm:h-28 bg-slate-700 rounded flex items-center justify-center text-[10px] font-bold text-center p-1">
+                          <div className="w-full h-full bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
                             {c.name}
                           </div>
                         )}
                         {c.tapped && (
-                          <span className="absolute bottom-0.5 inset-x-0.5 bg-black/80 text-amber-300 text-[9px] font-extrabold text-center rounded">
+                          <span className="absolute top-2 right-2 bg-black/85 border border-amber-400 text-amber-300 text-xs font-extrabold px-2 py-0.5 rounded-md shadow">
                             タップ中
                           </span>
                         )}
                       </div>
-                      <span className="text-[10px] font-bold truncate w-full text-center mt-1">
+                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
                         {c.name}
                       </span>
                     </div>
@@ -5789,142 +5785,349 @@ const handleAttackDeclare = async (
               </div>
             )}
 
+            {/* 選択したカードの操作バー */}
             {selectedManaCard && (
-              <div className="bg-slate-950 border border-lime-400/60 rounded-xl p-3 space-y-3">
-                <div className="flex flex-col sm:flex-row items-center gap-3">
-                  {selectedManaCard.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={selectedManaCard.imageUrl}
-                      alt={selectedManaCard.name}
-                      onClick={() =>
-                        setInspectCard({
-                          card: selectedManaCard,
-                          ownerName: me?.name || '自分',
-                        })
-                      }
-                      className="cursor-pointer w-36 h-52 sm:w-44 sm:h-64 object-contain rounded-xl border-2 border-lime-400/80 bg-slate-900 shadow-xl shrink-0"
-                    />
-                  ) : (
-                    <div className="w-36 h-52 bg-slate-800 rounded-xl flex items-center justify-center text-xs font-bold text-center p-2 shrink-0">
-                      {selectedManaCard.name}
-                    </div>
-                  )}
-
-                  <div className="flex-1 w-full space-y-2">
-                    <div className="text-xs sm:text-sm font-extrabold text-lime-300">
-                      選択中：「{selectedManaCard.name}」
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs font-bold">
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          await moveCard(target, 'mana', 'battleZone');
-                        }}
-                        className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg col-span-2 sm:col-span-3 font-extrabold"
-                      >
-                        マナから場に出す（召喚）
-                      </button>
-                      <button
-                        onClick={() => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          setEvolutionBuilder({
-                            evolvingCard: target,
-                            fromZone: 'mana',
-                            activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'mana',
-                            selectedMaterials: [],
-                          });
-                        }}
-                        className="py-2 bg-purple-600 hover:bg-purple-500 rounded-lg"
-                      >
-                        🧬 進化
-                      </button>
-                      <button
-                        onClick={() => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          setRevolutionChangePending({
-                            card: target,
-                            fromZone: 'mana',
-                          });
-                        }}
-                        className="py-2 bg-fuchsia-600 hover:bg-fuchsia-500 rounded-lg"
-                      >
-                        🔄 チェンジ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          await toggleTap(target, 'mana');
-                          setSelectedManaCard({ ...target, tapped: !target.tapped });
-                        }}
-                        className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
-                      >
-                        {selectedManaCard.tapped ? '起こす' : 'タップ'}
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          await moveCard(target, 'mana', 'hand');
-                        }}
-                        className="py-2 bg-slate-700 hover:bg-slate-600 rounded-lg"
-                      >
-                        手札へ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          await moveCard(target, 'mana', 'graveyard');
-                        }}
-                        className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
-                      >
-                        墓地へ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          await moveCard(target, 'mana', 'shields');
-                        }}
-                        className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
-                      >
-                        シールドへ(裏)
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          await moveCard(target, 'mana', 'deckTop');
-                        }}
-                        className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
-                      >
-                        山札の上へ
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const target = selectedManaCard;
-                          setManaListOpen(false);
-                          setSelectedManaCard(null);
-                          await moveCard(target, 'mana', 'deckBottom');
-                        }}
-                        className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg col-span-2"
-                      >
-                        山札の下へ
-                      </button>
-                    </div>
-                  </div>
+              <div className="bg-slate-950 border-2 border-lime-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-lime-300 truncate">
+                    選択中：「{selectedManaCard.name}」
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInspectCard({
+                        card: selectedManaCard,
+                        ownerName: me?.name || '自分',
+                      })
+                    }
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                  >
+                    🔍 さらに拡大
+                  </button>
                 </div>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-xs font-extrabold">
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      await moveCard(target, 'mana', 'battleZone');
+                    }}
+                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg col-span-2 sm:col-span-2"
+                  >
+                    場に出す（召喚）
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      setEvolutionBuilder({
+                        evolvingCard: target,
+                        fromZone: 'mana',
+                        activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'mana',
+                        selectedMaterials: [],
+                      });
+                    }}
+                    className="py-2 bg-purple-600 hover:bg-purple-500 rounded-lg"
+                  >
+                    🧬 進化
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      setRevolutionChangePending({
+                        card: target,
+                        fromZone: 'mana',
+                      });
+                    }}
+                    className="py-2 bg-fuchsia-600 hover:bg-fuchsia-500 rounded-lg"
+                  >
+                    🔄 チェンジ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      await toggleTap(target, 'mana');
+                      setSelectedManaCard({ ...target, tapped: !target.tapped });
+                    }}
+                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
+                  >
+                    {selectedManaCard.tapped ? '起こす' : 'タップ'}
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      await moveCard(target, 'mana', 'hand');
+                    }}
+                    className="py-2 bg-slate-700 hover:bg-slate-600 rounded-lg"
+                  >
+                    手札へ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      await moveCard(target, 'mana', 'graveyard');
+                    }}
+                    className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
+                  >
+                    墓地へ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      await moveCard(target, 'mana', 'shields');
+                    }}
+                    className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
+                  >
+                    盾へ(裏)
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      await moveCard(target, 'mana', 'deckTop');
+                    }}
+                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
+                  >
+                    山札の上へ
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const target = selectedManaCard;
+                      setManaListOpen(false);
+                      setSelectedManaCard(null);
+                      await moveCard(target, 'mana', 'deckBottom');
+                    }}
+                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
+                  >
+                    山札の下へ
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 自分の墓地（全画面・特大横スライドUI） ================= */}
+      {graveSearchOpen && (
+        <div
+          onClick={() => {
+            setGraveSearchOpen(false);
+            setSelectedGraveCard(null);
+          }}
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-rose-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+          >
+            {/* ヘッダー */}
+            <div className="flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-extrabold text-base sm:text-lg text-rose-300">
+                  {me?.name || '自分'}の墓地 ({graveyard.length}枚)
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  横にスライドして確認 ／ タップすると操作ボタンが出ます
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setGraveSearchOpen(false);
+                  setSelectedGraveCard(null);
+                }}
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+              >
+                閉じる
+              </button>
+            </div>
+
+            {/* 特大カード横スライド一覧 */}
+            {graveyard.length === 0 ? (
+              <p className="text-sm text-slate-400 my-auto text-center">墓地にカードはありません</p>
+            ) : (
+              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+                {graveyard.map((c) => {
+                  const isPicked = selectedGraveCard?.instanceId === c.instanceId;
+                  return (
+                    <div
+                      key={c.instanceId}
+                      onClick={() =>
+                        setSelectedGraveCard((prev) =>
+                          prev?.instanceId === c.instanceId ? null : c
+                        )
+                      }
+                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] aspect-[5/7] shrink-0 transition ${
+                        isPicked
+                          ? 'bg-amber-900/60 border-amber-400 ring-4 ring-amber-400/50 scale-[1.02]'
+                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      {c.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={c.imageUrl}
+                          alt={c.name}
+                          className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
+                        />
+                      ) : (
+                        <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
+                          {c.name}
+                        </div>
+                      )}
+                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
+                        {c.name}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 選択したカードの操作バー */}
+            {!isSpectator && selectedGraveCard && (
+              <div className="bg-slate-950 border-2 border-amber-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
+                    選択中：「{selectedGraveCard.name}」
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInspectCard({
+                        card: selectedGraveCard,
+                        ownerName: me?.name || '自分',
+                      })
+                    }
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                  >
+                    🔍 さらに拡大
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 text-xs font-extrabold">
+                  <button
+                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'hand')}
+                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
+                  >
+                    手札へ
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'battleZone')}
+                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
+                  >
+                    場に出す
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'mana')}
+                    className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
+                  >
+                    マナへ
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = selectedGraveCard;
+                      setGraveSearchOpen(false);
+                      setSelectedGraveCard(null);
+                      setEvolutionBuilder({
+                        evolvingCard: target,
+                        fromZone: 'graveyard',
+                        activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'graveyard',
+                        selectedMaterials: [],
+                      });
+                    }}
+                    className="py-2 bg-purple-600 hover:bg-purple-500 rounded-lg"
+                  >
+                    🧬 進化
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'shields')}
+                    className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
+                  >
+                    盾へ(裏)
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'deckTop')}
+                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
+                  >
+                    山札の上
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'deckBottom')}
+                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
+                  >
+                    山札の下
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 相手（プレイヤー1）の墓地確認モーダル（全画面・特大横スライドUI） ================= */}
+      {oppGraveViewOpen && opponent && (
+        <div
+          onClick={() => setOppGraveViewOpen(false)}
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-rose-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+          >
+            <div className="flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-extrabold text-base sm:text-lg text-rose-300">
+                  {opponent.name}の墓地 ({oppGraveyard.length}枚)
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  横にスライドして確認 ／ タップでさらに拡大表示
+                </p>
+              </div>
+              <button
+                onClick={() => setOppGraveViewOpen(false)}
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+              >
+                閉じる
+              </button>
+            </div>
+            {oppGraveyard.length === 0 ? (
+              <p className="text-sm text-slate-400 my-auto text-center">墓地にカードはありません</p>
+            ) : (
+              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+                {oppGraveyard.map((c) => (
+                  <div
+                    key={c.instanceId}
+                    onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
+                    className="cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-amber-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[75vh] aspect-[5/7] shrink-0 transition"
+                  >
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
+                      />
+                    ) : (
+                      <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
+                        {c.name}
+                      </div>
+                    )}
+                    <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
+                      {c.name}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </div>
