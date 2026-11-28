@@ -436,6 +436,35 @@ function isD2FieldCard(card: Partial<CardInstance> | null | undefined): boolean 
   if (!card) return false;
   return !!card.isD2Field || card.type === 'field';
 }
+function getEffectiveCardDisplay(card: Partial<BattleCardInstance>) {
+  if (card.kindanRole) {
+    return {
+      name: card.name || '',
+      imageUrl: card.kindanAwakened
+        ? card.kindanAwakenedImageUrl || card.imageUrl
+        : card.imageUrl,
+      isHorizontal: false,
+      baseRotationDeg: 0,
+    };
+  }
+  if (card.isSuperDimension) {
+    const awakened = !!card.sdAwakened;
+    return {
+      name: awakened ? card.backName || card.name || '' : card.name || '',
+      imageUrl: awakened ? card.backImageUrl || card.imageUrl : card.imageUrl,
+      isHorizontal: awakened ? !!card.backHorizontal : !!card.frontHorizontal,
+      baseRotationDeg: awakened
+        ? card.backRotationDeg || 0
+        : card.frontRotationDeg || 0,
+    };
+  }
+  return {
+    name: card.name || '',
+    imageUrl: card.imageUrl,
+    isHorizontal: isD2FieldCard(card),
+    baseRotationDeg: 0,
+  };
+}
 
 async function fetchRoomState(roomId: string): Promise<ExtendedRoom | null> {
   const { data, error } = await supabase
@@ -639,6 +668,10 @@ const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false)
   // 手札公開モード（自分の手札から相手に見せるカードを選ぶ）
   const [handRevealModalOpen, setHandRevealModalOpen] = useState<boolean>(false);
   const [selectedRevealHandIds, setSelectedRevealHandIds] = useState<string[]>([]);
+  // 超次元ゾーンモーダル開閉＆選択状態
+  const [sdOpen, setSdOpen] = useState<boolean>(false);
+  const [selectedSdCard, setSelectedSdCard] = useState<BattleCardInstance | null>(null);
+  const [oppSdOpen, setOppSdOpen] = useState<boolean>(false);
 
   // 墓地横並びモーダル内でタップされたカード
   const [selectedGraveCard, setSelectedGraveCard] = useState<BattleCardInstance | null>(null);
@@ -1363,6 +1396,108 @@ const isTargetOfAttack = (
       name: awakenedName,
       kindanAwakened: nextAwakened,
     };
+    // 超次元ゾーンからバトルゾーンへ出す
+  const handleDeployFromSuperDimension = async (sdCard: BattleCardInstance) => {
+    if (!me || isSpectator) return;
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    const nextSD = currentSD.filter((c) => c.instanceId !== sdCard.instanceId);
+
+    const deployedCard: BattleCardInstance = {
+      ...sdCard,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      shieldOverlaySlot: undefined,
+    };
+
+    const nextBZ = [
+      ...battleZone.filter((c) => c.instanceId !== deployedCard.instanceId),
+      deployedCard,
+    ];
+
+    setSelectedSdCard(null);
+    setSdOpen(false);
+    await updateMyState(
+      {
+        superDimension: nextSD,
+        battleZone: nextBZ,
+      },
+      true,
+      {
+        sound: 'summon',
+        cutIn: {
+          type: 'summon',
+          playerName: me.name,
+          card: deployedCard,
+          subText: '🌌 超次元ゾーンからバトルゾーンへ！',
+        },
+      }
+    );
+  };
+
+  // バトルゾーンの超次元カードを覚醒・龍解（表裏反転＆向き自動切替）
+  const handleToggleSuperDimensionAwaken = async (sdCard: BattleCardInstance) => {
+    if (!me || isSpectator) return;
+    const nextAwakened = !sdCard.sdAwakened;
+    const updatedCard: BattleCardInstance = {
+      ...sdCard,
+      sdAwakened: nextAwakened,
+    };
+    const nextBZ = battleZone.map((c) =>
+      c.instanceId === sdCard.instanceId ? updatedCard : c
+    );
+
+    const disp = getEffectiveCardDisplay(updatedCard);
+    setSelectedCard(null);
+    await updateMyState(
+      { battleZone: nextBZ },
+      true,
+      nextAwakened
+        ? {
+            sound: 'evolve',
+            cutIn: {
+              type: 'evolution',
+              playerName: me.name,
+              card: { ...updatedCard, name: disp.name, imageUrl: disp.imageUrl },
+              subText: '🔥 覚醒・龍解！！',
+            },
+          }
+        : undefined
+    );
+  };
+
+  // バトルゾーンの超次元カードを表向きに戻して超次元ゾーンへ帰還させる
+  const handleReturnToSuperDimension = async (sdCard: BattleCardInstance) => {
+    if (!me || isSpectator) return;
+    const nextBZ = battleZone.filter((c) => c.instanceId !== sdCard.instanceId);
+    const returnedUnder: BattleCardInstance[] = (sdCard.underCards || []).map((u) => ({
+      ...u,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+    }));
+
+    const resetSdCard: BattleCardInstance = {
+      ...sdCard,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      shieldOverlaySlot: undefined,
+    };
+
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    setSelectedCard(null);
+    await updateMyState({
+      battleZone: nextBZ,
+      graveyard: [...graveyard, ...returnedUnder],
+      superDimension: [...currentSD, resetSdCard],
+    });
+  };
 
     const nextBZ = (me.battleZone || []).map((c) =>
       c.instanceId === kindanCard.instanceId ? updatedKindan : c
@@ -1387,6 +1522,108 @@ const isTargetOfAttack = (
           }
         : undefined
     );
+  };
+  // 超次元ゾーンからバトルゾーンへ出す
+  const handleDeployFromSuperDimension = async (sdCard: BattleCardInstance) => {
+    if (!me || isSpectator) return;
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    const nextSD = currentSD.filter((c) => c.instanceId !== sdCard.instanceId);
+
+    const deployedCard: BattleCardInstance = {
+      ...sdCard,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      shieldOverlaySlot: undefined,
+    };
+
+    const nextBZ = [
+      ...battleZone.filter((c) => c.instanceId !== deployedCard.instanceId),
+      deployedCard,
+    ];
+
+    setSelectedSdCard(null);
+    setSdOpen(false);
+    await updateMyState(
+      {
+        superDimension: nextSD,
+        battleZone: nextBZ,
+      },
+      true,
+      {
+        sound: 'summon',
+        cutIn: {
+          type: 'summon',
+          playerName: me.name,
+          card: deployedCard,
+          subText: '🌌 超次元ゾーンからバトルゾーンへ！',
+        },
+      }
+    );
+  };
+
+  // バトルゾーンの超次元カードを覚醒・龍解（表裏反転＆向き自動切替）
+  const handleToggleSuperDimensionAwaken = async (sdCard: BattleCardInstance) => {
+    if (!me || isSpectator) return;
+    const nextAwakened = !sdCard.sdAwakened;
+    const updatedCard: BattleCardInstance = {
+      ...sdCard,
+      sdAwakened: nextAwakened,
+    };
+    const nextBZ = battleZone.map((c) =>
+      c.instanceId === sdCard.instanceId ? updatedCard : c
+    );
+
+    const disp = getEffectiveCardDisplay(updatedCard);
+    setSelectedCard(null);
+    await updateMyState(
+      { battleZone: nextBZ },
+      true,
+      nextAwakened
+        ? {
+            sound: 'evolve',
+            cutIn: {
+              type: 'evolution',
+              playerName: me.name,
+              card: { ...updatedCard, name: disp.name, imageUrl: disp.imageUrl },
+              subText: '🔥 覚醒・龍解！！',
+            },
+          }
+        : undefined
+    );
+  };
+
+  // バトルゾーンの超次元カードを表向きに戻して超次元ゾーンへ帰還させる
+  const handleReturnToSuperDimension = async (sdCard: BattleCardInstance) => {
+    if (!me || isSpectator) return;
+    const nextBZ = battleZone.filter((c) => c.instanceId !== sdCard.instanceId);
+    const returnedUnder: BattleCardInstance[] = (sdCard.underCards || []).map((u) => ({
+      ...u,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+    }));
+
+    const resetSdCard: BattleCardInstance = {
+      ...sdCard,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      shieldOverlaySlot: undefined,
+    };
+
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    setSelectedCard(null);
+    await updateMyState({
+      battleZone: nextBZ,
+      graveyard: [...graveyard, ...returnedUnder],
+      superDimension: [...currentSD, resetSdCard],
+    });
   };
 
   const handleUploadKindanImageInRoom = async (
@@ -1543,7 +1780,10 @@ const isTargetOfAttack = (
           }
         }
 
-        if (baseCards.length === 0) {
+        const mainBaseCards = baseCards.filter((c) => !c.isSuperDimension);
+        const sdBaseCards = baseCards.filter((c) => c.isSuperDimension);
+
+        if (mainBaseCards.length === 0) {
           const collected: CardInstance[] = [
             ...(p.deck || []),
             ...(p.hand || []),
@@ -1552,7 +1792,7 @@ const isTargetOfAttack = (
             ...(p.graveyard || []),
           ];
           (p.battleZone || []).forEach((bz) => {
-            if (!bz.kindanRole) {
+            if (!bz.kindanRole && !bz.isSuperDimension) {
               collected.push(bz);
             }
             if (bz.underCards) collected.push(...bz.underCards);
@@ -1560,10 +1800,11 @@ const isTargetOfAttack = (
           baseCards = collected;
         }
 
-       const rawCards = createDeckInstances(baseCards);
+        const finalMainCards = mainBaseCards.length > 0 ? mainBaseCards : baseCards;
+        const rawCards = createDeckInstances(finalMainCards);
         const shuffled = (() => {
           let arr = [...rawCards];
-          for (let p = 0; p < 7; p++) {
+          for (let pass = 0; pass < 7; pass++) {
             for (let i = arr.length - 1; i > 0; i--) {
               const j = Math.floor(Math.random() * (i + 1));
               [arr[i], arr[j]] = [arr[j], arr[i]];
@@ -1584,6 +1825,30 @@ const isTargetOfAttack = (
           .slice(10, 10 + sealCount)
           .map((c) => ({ ...c, faceUp: false, tapped: false }));
         const deck = shuffled.slice(10 + sealCount);
+
+        // 超次元カードをすべて表面向きで超次元ゾーンへ戻す
+        const restoredSD: BattleCardInstance[] =
+          sdBaseCards.length > 0
+            ? sdBaseCards.map((c, idx) => ({
+                ...c,
+                instanceId: `sd-${c.id}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+                tapped: false,
+                faceUp: true,
+                underCards: [],
+                ignored: false,
+                sdAwakened: false,
+              }))
+            : [
+                ...(p.superDimension || []),
+                ...(p.battleZone || []).filter((c) => c.isSuperDimension),
+              ].map((c) => ({
+                ...c,
+                tapped: false,
+                faceUp: true,
+                underCards: [],
+                ignored: false,
+                sdAwakened: false,
+              }));
 
         const existingKindan = (p.battleZone || []).find((c) => c.kindanRole);
         const frontImg =
@@ -1611,6 +1876,7 @@ const isTargetOfAttack = (
           shields,
           battleZone: initialBZ,
           graveyard: [],
+          superDimension: restoredSD,
         };
       }
 
@@ -1656,6 +1922,8 @@ const isTargetOfAttack = (
   const shields = (me?.shields || []) as BattleCardInstance[];
   const battleZone = (me?.battleZone || []) as BattleCardInstance[];
   const graveyard = (me?.graveyard || []) as BattleCardInstance[];
+  const superDimension = (me?.superDimension || []) as BattleCardInstance[];
+  const oppSuperDimension = (opponent?.superDimension || []) as BattleCardInstance[];
 
   const oppDeck = (opponent?.deck || []) as BattleCardInstance[];
   const oppHand = (opponent?.hand || []) as BattleCardInstance[];
@@ -2740,12 +3008,19 @@ const handleAttackDeclare = async (
     const underCount = card.underCards?.length || 0;
     const canClick = isControllable || showFace;
     const isKindan = !!card.kindanRole;
+    const disp = getEffectiveCardDisplay(card);
     const isD2 = zone === 'battleZone' && isD2FieldCard(card);
+    const isSdHorizontal =
+      zone === 'battleZone' && !!card.isSuperDimension && disp.isHorizontal;
     const isIgnored = zone === 'battleZone' && !!card.ignored;
 
     const rotationClass = isD2
       ? card.d2Switched
         ? 'rotate-90 mx-2.5'
+        : '-rotate-90 mx-2.5'
+      : isSdHorizontal
+      ? card.tapped
+        ? 'rotate-90 mx-2.5 opacity-85'
         : '-rotate-90 mx-2.5'
       : card.tapped
       ? 'rotate-90 mx-2.5 opacity-85'
@@ -2906,12 +3181,12 @@ const handleAttackDeclare = async (
               </div>
             )
           ) : showFace ? (
-            card.imageUrl ? (
+            disp.imageUrl ? (
               <>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={card.imageUrl}
-                  alt={card.name}
+                  src={disp.imageUrl}
+                  alt={disp.name}
                   className="w-full h-full object-cover"
                 />
                 {card.isShieldTrigger && (
@@ -3737,9 +4012,20 @@ const handleAttackDeclare = async (
         {/* 相手シールドゾーン ＋ 隣に相手墓地 */}
         <div className="flex items-stretch justify-between gap-2 bg-slate-950/50 p-1.5 rounded">
           <div className="flex flex-col justify-between gap-1 min-h-[56px] flex-1">
-            <span className="text-[10px] text-slate-500">
-              シールド ({oppActiveShieldCount}枚):
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-slate-500">
+                シールド ({oppActiveShieldCount}枚):
+              </span>
+              {oppSuperDimension.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOppSdOpen(true)}
+                  className="px-2 py-0.5 bg-purple-950 hover:bg-purple-900 text-purple-200 border border-purple-500/60 rounded text-[10px] font-extrabold transition"
+                >
+                  🌌 相手超次元 ({oppSuperDimension.length})
+                </button>
+              )}
+            </div>
             {renderShieldSlotsRow(oppShieldSlots, false, opponent?.name || '相手')}
           </div>
           {opponent &&
@@ -3811,25 +4097,38 @@ const handleAttackDeclare = async (
                     ? ' ※複数選択中（タップでON/OFF）'
                     : ' ')}
               </span>
-              {!isSpectator && shields.length > 0 && (
+              {!isSpectator && (shields.length > 0 || superDimension.length > 0) && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      setMultiShieldSelectMode((prev) => {
-                        const next = !prev;
-                        if (!next) setSelectedShieldIds([]);
-                        return next;
-                      });
+                      setSelectedSdCard(null);
+                      setSdOpen(true);
                     }}
-                    className={`px-2 py-1 rounded text-[11px] font-extrabold border transition ${
-                      multiShieldSelectMode
-                        ? 'bg-sky-500 text-slate-950 border-white'
-                        : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-sky-500/50'
-                    }`}
+                    className="px-2 py-1 rounded text-[11px] font-extrabold border transition bg-purple-950 hover:bg-purple-900 text-purple-200 border-purple-400/70 shadow"
                   >
-                    {multiShieldSelectMode ? '✕ 複数選択を終了' : '🛡️ シールド複数選択'}
+                    🌌 超次元 ({superDimension.length})
                   </button>
+
+                  {shields.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMultiShieldSelectMode((prev) => {
+                          const next = !prev;
+                          if (!next) setSelectedShieldIds([]);
+                          return next;
+                        });
+                      }}
+                      className={`px-2 py-1 rounded text-[11px] font-extrabold border transition ${
+                        multiShieldSelectMode
+                          ? 'bg-sky-500 text-slate-950 border-white'
+                          : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-sky-500/50'
+                      }`}
+                    >
+                      {multiShieldSelectMode ? '✕ 複数選択を終了' : '🛡️ シールド複数選択'}
+                    </button>
+                  )}
                   {multiShieldSelectMode && selectedShieldIds.length > 0 && (
                     <>
                       <button
@@ -5175,6 +5474,25 @@ const handleAttackDeclare = async (
                   >
                     🎯 攻撃先を指定して攻撃（盾・相手キャラ）
                   </button>
+
+                  {selectedCard.card.isSuperDimension && (
+                    <>
+                      <button
+                        onClick={() => handleToggleSuperDimensionAwaken(selectedCard.card)}
+                        className="py-2.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded col-span-2 text-xs sm:text-sm font-extrabold shadow-lg border border-yellow-300/70"
+                      >
+                        {selectedCard.card.sdAwakened
+                          ? '↩️ 覚醒・龍解前（表面）に戻す'
+                          : '🔥 覚醒・龍解する（裏返す）'}
+                      </button>
+                      <button
+                        onClick={() => handleReturnToSuperDimension(selectedCard.card)}
+                        className="py-2 bg-purple-950 hover:bg-purple-900 border border-purple-400/70 text-purple-200 rounded col-span-2 font-extrabold"
+                      >
+                        🌌 超次元ゾーンに戻す（表向き）
+                      </button>
+                    </>
+                  )}
                   
                   <button
                     onClick={() => toggleTap(selectedCard.card, 'battleZone')}
@@ -6137,54 +6455,191 @@ const handleAttackDeclare = async (
       
       
 
-      {/* ================= 相手（プレイヤー1）の墓地確認モーダル（横並びカード表示） ================= */}
-      {oppGraveViewOpen && opponent && (
+      {/* ================= 自分の超次元ゾーンモーダル（全画面・特大横スライドUI） ================= */}
+      {!isSpectator && sdOpen && (
         <div
-          onClick={() => setOppGraveViewOpen(false)}
-          className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50"
+          onClick={() => {
+            setSdOpen(false);
+            setSelectedSdCard(null);
+          }}
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border border-rose-500/60 rounded-2xl p-4 max-w-3xl w-full max-h-[85vh] flex flex-col space-y-3"
+            className="bg-slate-900 border-2 border-purple-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
           >
-            <div className="flex justify-between items-center">
-              <h3 className="font-bold text-sm text-rose-300">
-                {opponent.name}の墓地 ({oppGraveyard.length}枚) 
-              </h3>
+            {/* ヘッダー */}
+            <div className="flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-extrabold text-base sm:text-lg text-purple-300">
+                  🌌 {me?.name || '自分'}の超次元ゾーン ({superDimension.length}枚)
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  横にスライドして確認 ／ タップするとバトルゾーンに出すボタンが出ます
+                </p>
+              </div>
               <button
-                onClick={() => setOppGraveViewOpen(false)}
-                className="px-3 py-1 bg-slate-700 rounded text-xs font-bold"
+                onClick={() => {
+                  setSdOpen(false);
+                  setSelectedSdCard(null);
+                }}
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
               >
                 閉じる
               </button>
             </div>
-            {oppGraveyard.length === 0 ? (
-              <p className="text-xs text-slate-400 py-6 text-center">墓地にカードはありません</p>
+
+            {/* 特大カード横スライド一覧 */}
+            {superDimension.length === 0 ? (
+              <p className="text-sm text-slate-400 my-auto text-center">
+                超次元ゾーンにカードはありません（デッキ編集画面から追加できます）
+              </p>
             ) : (
-              <div className="overflow-x-auto flex gap-2.5 py-2 items-center min-h-[120px]">
-                {oppGraveyard.map((c) => (
-                  <div
-                    key={c.instanceId}
-                    onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
-                    className="cursor-pointer bg-slate-800 border border-slate-700 hover:border-amber-400 rounded-xl p-1.5 flex flex-col items-center w-20 sm:w-24 shrink-0 transition"
-                  >
-                    {c.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={c.imageUrl}
-                        alt={c.name}
-                        className="w-16 h-24 object-cover rounded border border-slate-600"
-                      />
-                    ) : (
-                      <div className="w-16 h-24 bg-slate-700 rounded flex items-center justify-center text-[10px] font-bold text-center p-1">
-                        {c.name}
+              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+                {superDimension.map((c) => {
+                  const isPicked = selectedSdCard?.instanceId === c.instanceId;
+                  const disp = getEffectiveCardDisplay(c);
+                  return (
+                    <div
+                      key={c.instanceId}
+                      onClick={() =>
+                        setSelectedSdCard((prev) =>
+                          prev?.instanceId === c.instanceId ? null : c
+                        )
+                      }
+                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] ${
+                        disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
+                      } shrink-0 transition ${
+                        isPicked
+                          ? 'bg-purple-900/60 border-purple-400 ring-4 ring-purple-400/50 scale-[1.02]'
+                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="relative w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-xl bg-slate-950">
+                        {disp.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={disp.imageUrl}
+                            alt={disp.name}
+                            style={{ transform: `rotate(${disp.baseRotationDeg}deg)` }}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-slate-700 flex items-center justify-center text-sm font-bold text-center p-2">
+                            {disp.name}
+                          </div>
+                        )}
+                        {disp.isHorizontal && (
+                          <span className="absolute top-2 left-2 bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-[10px] font-extrabold px-2 py-0.5 rounded">
+                            横向きカード
+                          </span>
+                        )}
                       </div>
-                    )}
-                    <span className="text-[10px] font-bold truncate w-full text-center mt-1">
-                      {c.name}
-                    </span>
-                  </div>
-                ))}
+                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
+                        {disp.name}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 選択した超次元カードの操作バー */}
+            {selectedSdCard && (
+              <div className="bg-slate-950 border-2 border-purple-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-purple-300 truncate">
+                    選択中：「{selectedSdCard.name}」
+                    {selectedSdCard.backName ? ` ／ 裏面：「${selectedSdCard.backName}」` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInspectCard({
+                        card: selectedSdCard,
+                        ownerName: me?.name || '自分',
+                      })
+                    }
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                  >
+                    🔍 拡大確認
+                  </button>
+                </div>
+                <button
+                  onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
+                  className="w-full py-3 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+                >
+                  🌌 バトルゾーンに出す！
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 相手の超次元ゾーン確認モーダル（全画面・特大横スライドUI） ================= */}
+      {oppSdOpen && opponent && (
+        <div
+          onClick={() => setOppSdOpen(false)}
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-purple-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+          >
+            <div className="flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-extrabold text-base sm:text-lg text-purple-300">
+                  🌌 {opponent.name}の超次元ゾーン ({oppSuperDimension.length}枚)
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  横にスライドして確認 ／ タップで拡大表示
+                </p>
+              </div>
+              <button
+                onClick={() => setOppSdOpen(false)}
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+              >
+                閉じる
+              </button>
+            </div>
+            {oppSuperDimension.length === 0 ? (
+              <p className="text-sm text-slate-400 my-auto text-center">
+                超次元ゾーンにカードはありません
+              </p>
+            ) : (
+              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+                {oppSuperDimension.map((c) => {
+                  const disp = getEffectiveCardDisplay(c);
+                  return (
+                    <div
+                      key={c.instanceId}
+                      onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
+                      className={`cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-purple-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[75vh] ${
+                        disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
+                      } shrink-0 transition`}
+                    >
+                      <div className="w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-xl bg-slate-950">
+                        {disp.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={disp.imageUrl}
+                            alt={disp.name}
+                            style={{ transform: `rotate(${disp.baseRotationDeg}deg)` }}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-slate-700 flex items-center justify-center text-sm font-bold text-center p-2">
+                            {disp.name}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
+                        {disp.name}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

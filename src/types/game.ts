@@ -13,6 +13,14 @@ export interface CardData {
   isShieldTrigger?: boolean;
   isD2Field?: boolean;
   imageUrl?: string;
+  // 超次元カード用データ
+  isSuperDimension?: boolean;
+  backName?: string;
+  backImageUrl?: string;
+  frontHorizontal?: boolean;
+  backHorizontal?: boolean;
+  frontRotationDeg?: number;
+  backRotationDeg?: number;
   aiEffects?: {
     onPlayLookDeck?: number;
     onPlayText?: string;
@@ -30,6 +38,7 @@ export interface CardInstance extends CardData {
   kindanAwakened?: boolean;
   kindanAwakenedImageUrl?: string;
   d2Switched?: boolean;
+  sdAwakened?: boolean;
 }
 
 export interface PlayerState {
@@ -45,6 +54,7 @@ export interface PlayerState {
   shields: CardInstance[];
   battleZone: CardInstance[];
   graveyard: CardInstance[];
+  superDimension?: CardInstance[];
 }
 
 export interface GameRoom {

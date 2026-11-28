@@ -306,7 +306,10 @@ export default function HomePage() {
     deckPreset: DeckPreset,
     kindanType: KindanType
   ) => {
-    const allCards = createDeckInstances(deckPreset.cards);
+    const mainCardsRaw = deckPreset.cards.filter((c) => !c.isSuperDimension);
+    const sdCardsRaw = deckPreset.cards.filter((c) => c.isSuperDimension);
+
+    const allCards = createDeckInstances(mainCardsRaw);
     // S1〜S5のスロット番号を明示的に固定して、3をブレイクしても4・5が詰まらないようにする
     const shields = allCards.slice(0, 5).map((c, idx) => ({
       ...c,
@@ -322,6 +325,15 @@ export default function HomePage() {
       .slice(10, 10 + sealCount)
       .map((c) => ({ ...c, faceUp: false, tapped: false }));
     const deck = allCards.slice(10 + sealCount);
+
+    const superDimension: CardInstance[] = sdCardsRaw.map((c, idx) => ({
+      ...c,
+      instanceId: `sd-${c.id}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      sdAwakened: false,
+    }));
 
     const frontImg =
       kindanType === 'dokindam'
@@ -355,6 +367,7 @@ export default function HomePage() {
       shields,
       battleZone: initialBZ,
       graveyard: [],
+      superDimension,
     };
   };
 
