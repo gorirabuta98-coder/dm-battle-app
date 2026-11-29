@@ -39,6 +39,7 @@ export interface CardInstance extends CardData {
   kindanAwakenedImageUrl?: string;
   d2Switched?: boolean;
   sdAwakened?: boolean;
+  equippedWeapons?: CardInstance[];
 }
 
 export interface PlayerState {

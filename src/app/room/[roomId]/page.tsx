@@ -672,6 +672,11 @@ const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false)
   const [sdOpen, setSdOpen] = useState<boolean>(false);
   const [selectedSdCard, setSelectedSdCard] = useState<BattleCardInstance | null>(null);
   const [oppSdOpen, setOppSdOpen] = useState<boolean>(false);
+  // ウェポン装備先クリーチャー選択モーダル用（equippingWeapon には装備する超次元カード、equippingParentId には既に場にある装備カードIDが入る）
+  const [equippingWeapon, setEquippingWeapon] = useState<{
+    card: BattleCardInstance;
+    fromEquippedParentId?: string;
+  } | null>(null);
 
   // 墓地横並びモーダル内でタップされたカード
   const [selectedGraveCard, setSelectedGraveCard] = useState<BattleCardInstance | null>(null);
@@ -1396,108 +1401,6 @@ const isTargetOfAttack = (
       name: awakenedName,
       kindanAwakened: nextAwakened,
     };
-    // 超次元ゾーンからバトルゾーンへ出す
-  const handleDeployFromSuperDimension = async (sdCard: BattleCardInstance) => {
-    if (!me || isSpectator) return;
-    const currentSD = (me.superDimension || []) as BattleCardInstance[];
-    const nextSD = currentSD.filter((c) => c.instanceId !== sdCard.instanceId);
-
-    const deployedCard: BattleCardInstance = {
-      ...sdCard,
-      tapped: false,
-      faceUp: true,
-      underCards: [],
-      ignored: false,
-      sdAwakened: false,
-      shieldOverlaySlot: undefined,
-    };
-
-    const nextBZ = [
-      ...battleZone.filter((c) => c.instanceId !== deployedCard.instanceId),
-      deployedCard,
-    ];
-
-    setSelectedSdCard(null);
-    setSdOpen(false);
-    await updateMyState(
-      {
-        superDimension: nextSD,
-        battleZone: nextBZ,
-      },
-      true,
-      {
-        sound: 'summon',
-        cutIn: {
-          type: 'summon',
-          playerName: me.name,
-          card: deployedCard,
-          subText: '🌌 超次元ゾーンからバトルゾーンへ！',
-        },
-      }
-    );
-  };
-
-  // バトルゾーンの超次元カードを覚醒・龍解（表裏反転＆向き自動切替）
-  const handleToggleSuperDimensionAwaken = async (sdCard: BattleCardInstance) => {
-    if (!me || isSpectator) return;
-    const nextAwakened = !sdCard.sdAwakened;
-    const updatedCard: BattleCardInstance = {
-      ...sdCard,
-      sdAwakened: nextAwakened,
-    };
-    const nextBZ = battleZone.map((c) =>
-      c.instanceId === sdCard.instanceId ? updatedCard : c
-    );
-
-    const disp = getEffectiveCardDisplay(updatedCard);
-    setSelectedCard(null);
-    await updateMyState(
-      { battleZone: nextBZ },
-      true,
-      nextAwakened
-        ? {
-            sound: 'evolve',
-            cutIn: {
-              type: 'evolution',
-              playerName: me.name,
-              card: { ...updatedCard, name: disp.name, imageUrl: disp.imageUrl },
-              subText: '🔥 覚醒・龍解！！',
-            },
-          }
-        : undefined
-    );
-  };
-
-  // バトルゾーンの超次元カードを表向きに戻して超次元ゾーンへ帰還させる
-  const handleReturnToSuperDimension = async (sdCard: BattleCardInstance) => {
-    if (!me || isSpectator) return;
-    const nextBZ = battleZone.filter((c) => c.instanceId !== sdCard.instanceId);
-    const returnedUnder: BattleCardInstance[] = (sdCard.underCards || []).map((u) => ({
-      ...u,
-      tapped: false,
-      faceUp: true,
-      underCards: [],
-      ignored: false,
-    }));
-
-    const resetSdCard: BattleCardInstance = {
-      ...sdCard,
-      tapped: false,
-      faceUp: true,
-      underCards: [],
-      ignored: false,
-      sdAwakened: false,
-      shieldOverlaySlot: undefined,
-    };
-
-    const currentSD = (me.superDimension || []) as BattleCardInstance[];
-    setSelectedCard(null);
-    await updateMyState({
-      battleZone: nextBZ,
-      graveyard: [...graveyard, ...returnedUnder],
-      superDimension: [...currentSD, resetSdCard],
-    });
-  };
 
     const nextBZ = (me.battleZone || []).map((c) =>
       c.instanceId === kindanCard.instanceId ? updatedKindan : c
@@ -1595,10 +1498,25 @@ const isTargetOfAttack = (
     );
   };
 
-  // バトルゾーンの超次元カードを表向きに戻して超次元ゾーンへ帰還させる
+  // バトルゾーンの超次元カードを表向きに戻して超次元ゾーンへ帰還させる（単体 or 装備中どちらにも対応）
   const handleReturnToSuperDimension = async (sdCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
-    const nextBZ = battleZone.filter((c) => c.instanceId !== sdCard.instanceId);
+
+    // 他のクリーチャーに装備中のウェポンだった場合はそこから外す
+    const nextBZ = battleZone
+      .filter((c) => c.instanceId !== sdCard.instanceId)
+      .map((c) => {
+        if (c.equippedWeapons && c.equippedWeapons.length > 0) {
+          return {
+            ...c,
+            equippedWeapons: c.equippedWeapons.filter(
+              (w) => w.instanceId !== sdCard.instanceId
+            ),
+          };
+        }
+        return c;
+      });
+
     const returnedUnder: BattleCardInstance[] = (sdCard.underCards || []).map((u) => ({
       ...u,
       tapped: false,
@@ -1614,6 +1532,7 @@ const isTargetOfAttack = (
       underCards: [],
       ignored: false,
       sdAwakened: false,
+      equippedWeapons: [],
       shieldOverlaySlot: undefined,
     };
 
@@ -1624,6 +1543,124 @@ const isTargetOfAttack = (
       graveyard: [...graveyard, ...returnedUnder],
       superDimension: [...currentSD, resetSdCard],
     });
+  };
+
+  // 超次元ウェポンを指定したクリーチャーに装備する
+  const handleEquipWeaponToCreature = async (targetCreatureId: string) => {
+    if (!me || isSpectator || !equippingWeapon) return;
+    const weaponCard = equippingWeapon.card;
+    const fromParentId = equippingWeapon.fromEquippedParentId;
+
+    const cleanWeapon: BattleCardInstance = {
+      ...weaponCard,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      equippedWeapons: [],
+      shieldOverlaySlot: undefined,
+    };
+
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    const nextSD = fromParentId
+      ? currentSD
+      : currentSD.filter((c) => c.instanceId !== cleanWeapon.instanceId);
+
+    const nextBZ = battleZone.map((c) => {
+      let updated = { ...c };
+      // 別のクリーチャーからの装備付け替えだった場合は元から外す
+      if (fromParentId && updated.instanceId === fromParentId) {
+        updated.equippedWeapons = (updated.equippedWeapons || []).filter(
+          (w) => w.instanceId !== cleanWeapon.instanceId
+        );
+      }
+      // 装備先クリーチャーの equippedWeapons に追加
+      if (updated.instanceId === targetCreatureId) {
+        const existingWeapons = (updated.equippedWeapons || []).filter(
+          (w) => w.instanceId !== cleanWeapon.instanceId
+        );
+        updated.equippedWeapons = [...existingWeapons, cleanWeapon];
+      }
+      return updated;
+    });
+
+    const targetCreature = battleZone.find((c) => c.instanceId === targetCreatureId);
+
+    setEquippingWeapon(null);
+    setSelectedSdCard(null);
+    setSdOpen(false);
+    setSelectedCard(null);
+
+    await updateMyState(
+      {
+        superDimension: nextSD,
+        battleZone: nextBZ,
+      },
+      true,
+      {
+        sound: 'summon',
+        cutIn: {
+          type: 'summon',
+          playerName: me.name,
+          card: cleanWeapon,
+          subText: `⚔️ 「${targetCreature?.name || 'クリーチャー'}」にウェポン装備！`,
+        },
+      }
+    );
+  };
+
+  // 装備中のウェポンを龍解（裏返して独立クリーチャーとしてバトルゾーンへ出す）または装備解除して場に出す
+  const handleDetachOrRyukaiEquippedWeapon = async (
+    weaponCard: BattleCardInstance,
+    awakenToCreature: boolean
+  ) => {
+    if (!me || isSpectator) return;
+
+    const detachedCard: BattleCardInstance = {
+      ...weaponCard,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: awakenToCreature,
+      equippedWeapons: [],
+      shieldOverlaySlot: undefined,
+    };
+
+    const nextBZ = [
+      ...battleZone.map((c) => {
+        if (c.equippedWeapons && c.equippedWeapons.length > 0) {
+          return {
+            ...c,
+            equippedWeapons: c.equippedWeapons.filter(
+              (w) => w.instanceId !== weaponCard.instanceId
+            ),
+          };
+        }
+        return c;
+      }),
+      detachedCard,
+    ];
+
+    const disp = getEffectiveCardDisplay(detachedCard);
+    setSelectedCard(null);
+
+    await updateMyState(
+      { battleZone: nextBZ },
+      true,
+      awakenToCreature
+        ? {
+            sound: 'evolve',
+            cutIn: {
+              type: 'evolution',
+              playerName: me.name,
+              card: { ...detachedCard, name: disp.name, imageUrl: disp.imageUrl },
+              subText: '🔥 ドラグハート龍解！！',
+            },
+          }
+        : undefined
+    );
   };
 
   const handleUploadKindanImageInRoom = async (
@@ -3006,6 +3043,8 @@ const handleAttackDeclare = async (
       ? false
       : card.faceUp || (isControllable && zone === 'hand') || (isSpectator && zone === 'hand');
     const underCount = card.underCards?.length || 0;
+    const equippedWeapons =
+      zone === 'battleZone' ? (card.equippedWeapons as BattleCardInstance[] | undefined) || [] : [];
     const canClick = isControllable || showFace;
     const isKindan = !!card.kindanRole;
     const disp = getEffectiveCardDisplay(card);
@@ -3106,8 +3145,38 @@ const handleAttackDeclare = async (
           isGlowingTarget
             ? 'ring-4 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.95)] scale-105 z-10 animate-pulse rounded-md'
             : ''
-        } ${underCount > 0 ? 'mt-2 ml-1.5' : ''}`}
+        } ${underCount > 0 || equippedWeapons.length > 0 ? 'mt-2 ml-1.5' : ''} ${
+          equippedWeapons.length > 0 ? 'mr-3' : ''
+        }`}
       >
+        {/* 装備中の超次元ウェポンを右斜め後ろに重ねて表示 */}
+        {equippedWeapons.map((w, wIdx) => {
+          const wDisp = getEffectiveCardDisplay(w);
+          return (
+            <div
+              key={w.instanceId}
+              style={{
+                top: `${-4 - wIdx * 4}px`,
+                right: `${-10 - wIdx * 6}px`,
+              }}
+              className="absolute w-12 h-16 sm:w-14 sm:h-20 rounded-md overflow-hidden border-2 border-cyan-300 bg-slate-900 shadow-lg pointer-events-none z-0"
+            >
+              {wDisp.imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={wDisp.imageUrl}
+                  alt={wDisp.name}
+                  className="w-full h-full object-cover opacity-90"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-[8px] font-bold text-cyan-200 p-0.5 text-center">
+                  {wDisp.name}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
         {isGlowingTarget && (
           <span className="-top-2.5 left-1/2 -translate-x-1/2 absolute whitespace-nowrap bg-rose-600 text-white border border-yellow-300 text-[9px] font-extrabold px-1.5 py-0.5 rounded-full shadow-lg z-20 pointer-events-none">
             🎯 攻撃対象
@@ -3202,6 +3271,11 @@ const handleAttackDeclare = async (
                 {isIgnored && (
                   <span className="absolute bottom-0.5 right-0.5 bg-slate-950/90 border border-slate-400/70 text-slate-200 text-[8px] font-extrabold px-1 rounded shadow">
                     🌑無視
+                  </span>
+                )}
+                {equippedWeapons.length > 0 && (
+                  <span className="absolute top-0.5 left-0.5 bg-cyan-500 text-slate-950 border border-white text-[8px] font-extrabold px-1 rounded shadow">
+                    ⚔️装備{equippedWeapons.length}
                   </span>
                 )}
               </>
@@ -5486,6 +5560,16 @@ const handleAttackDeclare = async (
                           : '🔥 覚醒・龍解する（裏返す）'}
                       </button>
                       <button
+                        onClick={() => {
+                          const target = selectedCard.card;
+                          setSelectedCard(null);
+                          setEquippingWeapon({ card: target });
+                        }}
+                        className="py-2 bg-cyan-700 hover:bg-cyan-600 border border-cyan-300/70 text-white rounded col-span-2 font-extrabold"
+                      >
+                        ⚔️ クリーチャーに装備する
+                      </button>
+                      <button
                         onClick={() => handleReturnToSuperDimension(selectedCard.card)}
                         className="py-2 bg-purple-950 hover:bg-purple-900 border border-purple-400/70 text-purple-200 rounded col-span-2 font-extrabold"
                       >
@@ -5549,6 +5633,95 @@ const handleAttackDeclare = async (
                 </>
               )}
             </div>
+
+            {/* 装備中の超次元ウェポン一覧＆龍解・付け替え操作 */}
+            {selectedCard.zone === 'battleZone' &&
+              (selectedCard.card.equippedWeapons?.length || 0) > 0 && (
+                <div className="pt-2 border-t border-cyan-500/40 space-y-2">
+                  <div className="text-[11px] font-extrabold text-cyan-300">
+                    ⚔️ 装備中の超次元ウェポン ({selectedCard.card.equippedWeapons?.length}枚)
+                  </div>
+                  <div className="space-y-2">
+                    {(selectedCard.card.equippedWeapons as BattleCardInstance[]).map((w) => {
+                      const wDisp = getEffectiveCardDisplay(w);
+                      return (
+                        <div
+                          key={w.instanceId}
+                          className="bg-cyan-950/50 border border-cyan-500/50 p-2 rounded-xl space-y-1.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            {wDisp.imageUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={wDisp.imageUrl}
+                                alt={wDisp.name}
+                                className="w-10 h-14 object-cover rounded border border-cyan-400/60 shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-extrabold text-white truncate">
+                                {wDisp.name}
+                              </div>
+                              {w.backName && (
+                                <div className="text-[10px] text-amber-300 truncate">
+                                  龍解後：{w.backName}
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspectCard({ card: w, ownerName: me?.name || '自分' })
+                              }
+                              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[10px] font-bold shrink-0"
+                            >
+                              🔍 確認
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold">
+                            <button
+                              type="button"
+                              onClick={() => handleDetachOrRyukaiEquippedWeapon(w, true)}
+                              className="py-1.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-lg shadow"
+                            >
+                              🔥 龍解して場に出す
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDetachOrRyukaiEquippedWeapon(w, false)}
+                              className="py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg"
+                            >
+                              📤 装備解除(場へ)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const parentId = selectedCard.card.instanceId;
+                                setSelectedCard(null);
+                                setEquippingWeapon({
+                                  card: w,
+                                  fromEquippedParentId: parentId,
+                                });
+                              }}
+                              className="py-1.5 bg-cyan-800 hover:bg-cyan-700 text-cyan-100 rounded-lg"
+                            >
+                              🔄 別キャラへ装備
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReturnToSuperDimension(w)}
+                              className="py-1.5 bg-purple-950 hover:bg-purple-900 border border-purple-400/50 text-purple-200 rounded-lg"
+                            >
+                              🌌 超次元へ戻す
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
             {selectedCard.zone === 'battleZone' &&
               !selectedCard.card.kindanRole &&
@@ -6565,12 +6738,25 @@ const handleAttackDeclare = async (
                     🔍 拡大確認
                   </button>
                 </div>
-                <button
-                  onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
-                  className="w-full py-3 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
-                >
-                  🌌 バトルゾーンに出す！
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
+                    className="w-full py-3 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+                  >
+                    🌌 バトルゾーンに出す！
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = selectedSdCard;
+                      setSdOpen(false);
+                      setSelectedSdCard(null);
+                      setEquippingWeapon({ card: target });
+                    }}
+                    className="w-full py-3 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white border border-cyan-300/70 rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+                  >
+                    ⚔️ クリーチャーに装備する
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -6640,6 +6826,79 @@ const handleAttackDeclare = async (
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 超次元ウェポン装備先クリーチャー選択モーダル ================= */}
+      {!isSpectator && equippingWeapon && (
+        <div
+          onClick={() => setEquippingWeapon(null)}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-cyan-400 rounded-2xl p-4 sm:p-5 max-w-lg w-full space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-extrabold text-sm sm:text-base text-cyan-300">
+                  ⚔️ 「{equippingWeapon.card.name}」を装備するクリーチャーを選択
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  バトルゾーンのどのクリーチャーに装備させますか？
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEquippingWeapon(null)}
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold shrink-0"
+              >
+                キャンセル
+              </button>
+            </div>
+
+            {normalBattleZone.filter((c) => c.instanceId !== equippingWeapon.card.instanceId)
+              .length === 0 ? (
+              <p className="text-center text-xs text-slate-400 py-6">
+                装備できるクリーチャーがバトルゾーンにいません
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[55vh] overflow-y-auto p-1">
+                {normalBattleZone
+                  .filter((c) => c.instanceId !== equippingWeapon.card.instanceId)
+                  .map((c) => {
+                    const disp = getEffectiveCardDisplay(c);
+                    return (
+                      <button
+                        key={c.instanceId}
+                        type="button"
+                        onClick={() => handleEquipWeaponToCreature(c.instanceId)}
+                        className="bg-slate-800 hover:bg-cyan-950 border-2 border-cyan-400/70 rounded-xl p-2 flex flex-col items-center space-y-1.5 transition transform hover:scale-105 active:scale-95"
+                      >
+                        {disp.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={disp.imageUrl}
+                            alt={disp.name}
+                            className="w-20 h-28 object-cover rounded border border-slate-600"
+                          />
+                        ) : (
+                          <div className="w-20 h-28 bg-slate-700 rounded flex items-center justify-center text-xs font-bold p-1 text-center">
+                            {disp.name}
+                          </div>
+                        )}
+                        <span className="text-xs font-extrabold text-white truncate w-full text-center">
+                          {disp.name}
+                        </span>
+                        <span className="w-full py-1 bg-cyan-500 text-slate-950 rounded text-[10px] font-extrabold">
+                          ⚔️ このキャラに装備
+                        </span>
+                      </button>
+                    );
+                  })}
               </div>
             )}
           </div>
