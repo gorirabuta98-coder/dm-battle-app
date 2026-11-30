@@ -6,7 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { fetchCustomDecks, deleteCustomDeck } from '@/lib/supabaseDecks';
 import { uploadCardImageToSupabase } from '@/lib/supabaseStorage';
 import { DeckPreset } from '@/data/decks';
-import { CardData, CardInstance, GameRoom, KindanType } from '@/types/game';
+import { CardData, CardInstance, DormageddonCorner, GameRoom, KindanType } from '@/types/game';
 import CustomBgmManager from '@/components/CustomBgmManager';
 
 type KindanImageKey =
@@ -14,6 +14,19 @@ type KindanImageKey =
   | 'dokindamBack'
   | 'dormageddonFront'
   | 'dormageddonBack';
+
+interface WaitingRoomInfo {
+  roomId: string;
+  hostName: string;
+  createdAt: number;
+}
+
+const DORMAGEDDON_CORNERS: DormageddonCorner[] = [
+  'topLeft',
+  'topRight',
+  'bottomLeft',
+  'bottomRight',
+];
 
 function createDeckInstances(cards: CardData[]): CardInstance[] {
   let instances: CardInstance[] = cards.map((card, index) => ({
@@ -63,6 +76,10 @@ function createKindanCard(
     };
   }
   if (kindanType === 'dormageddon') {
+    const cornerSeals = seals.map((s, idx) => ({
+      ...s,
+      sealCorner: DORMAGEDDON_CORNERS[idx] || 'bottomRight',
+    }));
     return {
       instanceId: `kindan-dormageddon-${Math.random().toString(36).substring(2, 7)}`,
       id: 'kindan-dormageddon-x',
@@ -71,12 +88,12 @@ function createKindanCard(
       civilization: ['fire', 'darkness'],
       type: 'creature',
       power: 99999,
-      text: '【禁断爆発】ゲーム開始時、封印を4つ付けてバトルゾーンに置く。封印がすべてなくなった時、裏返して「終焉の禁断 ドルマゲドンX」に禁断爆発する。',
+      text: '【禁断爆発】ゲーム開始時、四隅（左上・右上・左下・右下）に封印を1つずつ付けて置く。右下は最後に外し、4つすべて外れたら裏返して「終焉の禁断 ドルマゲドンX」に禁断爆発する。',
       imageUrl: frontImageUrl || '',
       kindanAwakenedImageUrl: backImageUrl || frontImageUrl || '',
       tapped: false,
       faceUp: true,
-      underCards: seals,
+      underCards: cornerSeals,
       kindanRole: 'dormageddon',
       kindanAwakened: false,
     };
@@ -124,6 +141,7 @@ export default function HomePage() {
     dormageddonBack: '',
   });
 
+  const [waitingRooms, setWaitingRooms] = useState<WaitingRoomInfo[]>([]);
   const [joinRoomId, setJoinRoomId] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -140,22 +158,80 @@ export default function HomePage() {
     setJoinRoomId('');
   };
 
+  const handleSelectDeck = useCallback(
+    (deckId: string, deckList: DeckPreset[]) => {
+      setSelectedDeckId(deckId);
+      const found = deckList.find((d) => d.id === deckId);
+      if (found) {
+        const mainCount = found.cards.filter((c) => !c.isSuperDimension).length;
+        if (mainCount === 39) {
+          setSelectedKindan('dokindam');
+        }
+      }
+    },
+    []
+  );
+
   const loadDecks = useCallback(async () => {
     try {
       const records = await fetchCustomDecks();
-      const list: DeckPreset[] = records.map((r) => ({
-        id: r.id,
-        name: r.name,
-        description: r.description || '画像から作成したカスタム40枚デッキ',
-        cards: (r.cards || []) as CardData[],
-      }));
+      const list: DeckPreset[] = records.map((r) => {
+        const cards = (r.cards || []) as CardData[];
+        const mainCount = cards.filter((c) => !c.isSuperDimension).length;
+        return {
+          id: r.id,
+          name: r.name,
+          description: r.description || `カスタム${mainCount}枚デッキ`,
+          cards,
+        };
+      });
       setCustomDecks(list);
       setSelectedDeckId((prev) => {
-        if (prev && list.some((d) => d.id === prev)) return prev;
-        return list.length > 0 ? list[0].id : '';
+        const targetId = prev && list.some((d) => d.id === prev) ? prev : list[0]?.id || '';
+        const found = list.find((d) => d.id === targetId);
+        if (!prev && found) {
+          const mainCount = found.cards.filter((c) => !c.isSuperDimension).length;
+          if (mainCount === 39) {
+            setSelectedKindan('dokindam');
+          }
+        }
+        return targetId;
       });
     } catch (err) {
       console.error('デッキ一覧の取得に失敗:', err);
+    }
+  }, []);
+
+  const loadWaitingRooms = useCallback(async () => {
+    try {
+      const threeHoursAgoIso = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('room_id, state, updated_at')
+        .gte('updated_at', threeHoursAgoIso)
+        .order('updated_at', { ascending: false });
+
+      if (error) throw error;
+
+      const list: WaitingRoomInfo[] = [];
+      for (const row of data || []) {
+        const state = row.state as GameRoom | undefined;
+        if (!state || state.status === 'finished') continue;
+        const playersMap = state.players || {};
+        const pIds = Object.keys(playersMap);
+        if (pIds.length !== 1) continue;
+        const hostId = pIds[0];
+        if (state.leftPlayers?.[hostId]) continue;
+
+        list.push({
+          roomId: state.roomId || row.room_id,
+          hostName: playersMap[hostId]?.name || 'プレイヤー',
+          createdAt: state.createdAt || new Date(row.updated_at).getTime(),
+        });
+      }
+      setWaitingRooms(list);
+    } catch (err) {
+      console.error('待機中ルームの取得に失敗:', err);
     }
   }, []);
 
@@ -208,6 +284,7 @@ export default function HomePage() {
 
     loadDecks();
     loadKindanImages();
+    loadWaitingRooms();
 
     const savedRoomId = localStorage.getItem('dm_last_room_id');
     const savedPlayerId = localStorage.getItem('dm_player_id');
@@ -254,12 +331,19 @@ export default function HomePage() {
           loadKindanImages();
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'rooms' },
+        () => {
+          loadWaitingRooms();
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [loadDecks, loadKindanImages]);
+  }, [loadDecks, loadKindanImages, loadWaitingRooms]);
 
   const handleUploadKindanImage = async (key: KindanImageKey, file?: File) => {
     if (!file) return;
@@ -310,7 +394,6 @@ export default function HomePage() {
     const sdCardsRaw = deckPreset.cards.filter((c) => c.isSuperDimension);
 
     const allCards = createDeckInstances(mainCardsRaw);
-    // S1〜S5のスロット番号を明示的に固定して、3をブレイクしても4・5が詰まらないようにする
     const shields = allCards.slice(0, 5).map((c, idx) => ({
       ...c,
       faceUp: false,
@@ -551,7 +634,41 @@ export default function HomePage() {
           </p>
         </div>
 
-        {/* 試合落ちからのワンタップ復帰バナー（✕ボタンでいつでも消去可能） */}
+        {/* リアルタイム待機中ルーム掲示板 */}
+        {waitingRooms.length > 0 && (
+          <div className="p-3 bg-sky-950/90 border-2 border-sky-400 rounded-xl space-y-2 shadow-lg">
+            <div className="text-xs font-extrabold text-sky-300 flex items-center gap-1.5">
+              <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span>対戦相手を募集中（待機中ルーム）</span>
+            </div>
+            <div className="space-y-1.5">
+              {waitingRooms.map((wr) => (
+                <div
+                  key={wr.roomId}
+                  className="bg-slate-900/90 border border-sky-500/50 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="text-xs sm:text-sm font-bold text-white truncate">
+                    <span className="text-amber-300 font-extrabold">{wr.hostName}</span>{' '}
+                    が部屋を作って待機中（番号：
+                    <span className="font-mono font-black text-emerald-300 text-base">
+                      {wr.roomId}
+                    </span>
+                    ）
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setJoinRoomId(wr.roomId)}
+                    className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded text-[11px] font-extrabold shrink-0 transition"
+                  >
+                    番号をセット
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 試合落ちからのワンタップ復帰バナー */}
         {lastActiveRoom && (
           <div className="p-3 bg-emerald-950/90 border-2 border-emerald-400 rounded-xl flex items-center justify-between gap-2 shadow-lg">
             <div className="min-w-0">
@@ -604,7 +721,7 @@ export default function HomePage() {
         <div className="space-y-2">
           <div className="flex justify-between items-center">
             <label className="block text-sm font-medium text-slate-300">
-              使用する40枚デッキ ({customDecks.length}個)
+              使用するデッキ ({customDecks.length}個)
             </label>
             <button
               type="button"
@@ -625,7 +742,7 @@ export default function HomePage() {
                 onClick={() => router.push('/deck-builder')}
                 className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs"
               >
-                画像から40枚デッキを作成する
+                画像からデッキを作成する
               </button>
             </div>
           ) : (
@@ -633,11 +750,12 @@ export default function HomePage() {
               {customDecks.map((deck) => {
                 const isSelected = selectedDeckId === deck.id;
                 const coverImage = deck.cards?.[0]?.imageUrl;
+                const mainCount = deck.cards.filter((c) => !c.isSuperDimension).length;
 
                 return (
                   <div
                     key={deck.id}
-                    onClick={() => setSelectedDeckId(deck.id)}
+                    onClick={() => handleSelectDeck(deck.id, customDecks)}
                     className={`p-2.5 rounded-lg border transition cursor-pointer flex items-center justify-between gap-2 ${
                       isSelected
                         ? 'bg-amber-500/20 border-amber-400 text-amber-200'
@@ -654,11 +772,16 @@ export default function HomePage() {
                         />
                       ) : (
                         <div className="w-9 h-12 bg-slate-800 rounded flex items-center justify-center text-[10px] shrink-0">
-                          40枚
+                          {mainCount}枚
                         </div>
                       )}
                       <div className="min-w-0">
-                        <div className="font-bold text-sm truncate">{deck.name}</div>
+                        <div className="font-bold text-sm truncate">
+                          {deck.name}{' '}
+                          <span className="text-[11px] font-normal text-amber-300/90">
+                            ({mainCount}枚)
+                          </span>
+                        </div>
                         <div className="text-[11px] opacity-75 truncate">{deck.description}</div>
                       </div>
                     </div>
@@ -693,7 +816,7 @@ export default function HomePage() {
         {selectedDeckObj && (
           <div className="bg-slate-900/80 border border-amber-500/40 rounded-xl p-3 space-y-2.5">
             <div className="text-xs font-extrabold text-amber-300 flex items-center justify-between">
-              <span>🔥 禁断カード（40枚デッキとは別の41枚目・初期封印配置）</span>
+              <span>🔥 禁断カード（メインデッキとは別枠の初期封印配置）</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-xs font-bold">
@@ -706,7 +829,7 @@ export default function HomePage() {
                     : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700'
                 }`}
               >
-                なし（40枚）
+                なし
               </button>
               <button
                 type="button"
@@ -730,15 +853,17 @@ export default function HomePage() {
                 }`}
               >
                 💀 ドルマゲドンX
-                <span className="block text-[9px] font-normal opacity-85">初期封印 4枚</span>
+                <span className="block text-[9px] font-normal opacity-85">四隅封印 4枚</span>
               </button>
             </div>
 
             {selectedKindan !== 'none' && (
               <div className="pt-2 border-t border-slate-700/80 grid grid-cols-2 gap-2.5 text-xs">
                 <div className="bg-slate-800/80 p-2 rounded-lg border border-slate-700 flex flex-col items-center space-y-1.5">
-                  <span className="text-[10px] font-bold text-slate-300">
-                    ① 鼓動面（封印中）の画像
+                  <span className="text-[10px] font-bold text-slate-300 text-center">
+                    {selectedKindan === 'dormageddon'
+                      ? '① FORBIDDEN STAR（5枚合体画像）'
+                      : '① 鼓動面（封印中）の画像'}
                   </span>
                   {(selectedKindan === 'dokindam'
                     ? kindanImages.dokindamFront
@@ -751,10 +876,12 @@ export default function HomePage() {
                           : kindanImages.dormageddonFront
                       }
                       alt="鼓動面"
-                      className="w-16 h-22 object-cover rounded border border-amber-400"
+                      className={`${
+                        selectedKindan === 'dormageddon' ? 'w-24 h-18' : 'w-16 h-22'
+                      } object-contain rounded border border-amber-400 bg-slate-950`}
                     />
                   ) : (
-                    <div className="w-16 h-22 bg-slate-900 rounded border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-400 text-center p-1">
+                    <div className="w-20 h-20 bg-slate-900 rounded border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-400 text-center p-1">
                       画像未設定
                     </div>
                   )}
@@ -777,8 +904,10 @@ export default function HomePage() {
                 </div>
 
                 <div className="bg-slate-800/80 p-2 rounded-lg border border-slate-700 flex flex-col items-center space-y-1.5">
-                  <span className="text-[10px] font-bold text-amber-300">
-                    ② 禁断解放後（裏面）の画像
+                  <span className="text-[10px] font-bold text-amber-300 text-center">
+                    {selectedKindan === 'dormageddon'
+                      ? '② 終焉の禁断 ドルマゲドンX（禁断爆発後）'
+                      : '② 禁断解放後（裏面）の画像'}
                   </span>
                   {(selectedKindan === 'dokindam'
                     ? kindanImages.dokindamBack
@@ -791,10 +920,12 @@ export default function HomePage() {
                           : kindanImages.dormageddonBack
                       }
                       alt="禁断解放面"
-                      className="w-16 h-22 object-cover rounded border border-amber-400"
+                      className={`${
+                        selectedKindan === 'dormageddon' ? 'w-24 h-18' : 'w-16 h-22'
+                      } object-contain rounded border border-amber-400 bg-slate-950`}
                     />
                   ) : (
-                    <div className="w-16 h-22 bg-slate-900 rounded border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-400 text-center p-1">
+                    <div className="w-20 h-20 bg-slate-900 rounded border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-400 text-center p-1">
                       画像未設定
                     </div>
                   )}
@@ -820,7 +951,7 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* マイBGM登録パネル（誰でも好きな曲名で登録・試聴・削除可能） */}
+        {/* マイBGM登録パネル */}
         <CustomBgmManager />
 
         {/* 部屋を作る（数字3桁ID） */}

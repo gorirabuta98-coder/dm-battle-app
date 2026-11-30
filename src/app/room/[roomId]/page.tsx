@@ -5,7 +5,14 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { fetchCustomDeckById } from '@/lib/supabaseDecks';
 import { uploadCardImageToSupabase } from '@/lib/supabaseStorage';
-import { CardData, CardInstance, GameRoom, KindanType, PlayerState } from '@/types/game';
+import {
+  CardData,
+  CardInstance,
+  DormageddonCorner,
+  GameRoom,
+  KindanType,
+  PlayerState,
+} from '@/types/game';
 import CutInOverlay, { CutInEvent } from '@/components/CutInOverlay';
 
 type ZoneType = 'hand' | 'mana' | 'battleZone' | 'shields' | 'graveyard';
@@ -120,6 +127,56 @@ interface RoomUpdateMeta {
   };
 }
 
+const DORMAGEDDON_CORNERS: DormageddonCorner[] = [
+  'topLeft',
+  'topRight',
+  'bottomLeft',
+  'bottomRight',
+];
+
+const CORNER_LABELS: Record<
+  DormageddonCorner,
+  { short: string; effect: string; posClass: string }
+> = {
+  topLeft: {
+    short: '左上',
+    effect: '相手1111以下破壊',
+    posClass: 'top-1 left-1',
+  },
+  topRight: {
+    short: '右上',
+    effect: '味方1体にスレイヤー',
+    posClass: 'top-1 right-1',
+  },
+  bottomLeft: {
+    short: '左下',
+    effect: '味方1体にPA+2222',
+    posClass: 'bottom-1 left-1',
+  },
+  bottomRight: {
+    short: '右下',
+    effect: '禁断爆発（最後）',
+    posClass: 'bottom-1 right-1',
+  },
+};
+
+function normalizeDormageddonSeals(seals: BattleCardInstance[]): BattleCardInstance[] {
+  const used = new Set<DormageddonCorner>();
+  const result: BattleCardInstance[] = [];
+  for (const s of seals) {
+    if (s.sealCorner && !used.has(s.sealCorner)) {
+      used.add(s.sealCorner);
+      result.push(s);
+    } else {
+      const nextCorner =
+        DORMAGEDDON_CORNERS.find((c) => !used.has(c)) || 'bottomRight';
+      used.add(nextCorner);
+      result.push({ ...s, sealCorner: nextCorner });
+    }
+  }
+  return result;
+}
+
 const SOUND_FILE_CANDIDATES: Partial<Record<SoundEventType, string[]>> = {
   shieldBreak: ['/sounds/shield.mp3', '/sounds/ガラスが割れる1.mp3', '/sounds/ガラスが割れる1.mp3.mp3'],
   summon: ['/sounds/summon.mp3', '/sounds/シャキーン1.mp3', '/sounds/シャキーン1.mp3.mp3'],
@@ -144,8 +201,6 @@ const QUICK_SOUND_BUTTONS: { label: string; sound: SoundEventType }[] = [
   { label: '🔥 革命0', sound: 'revZeroTrigger' },
   { label: '🌀 D2スイッチ', sound: 'd2Switch' },
 ];
-
-
 
 function playSynthFallback(type: SoundEventType) {
   try {
@@ -334,6 +389,7 @@ function createKindanCard(
     };
   }
   if (kindanType === 'dormageddon') {
+    const cornerSeals = normalizeDormageddonSeals(seals);
     return {
       instanceId: `kindan-dormageddon-${Math.random().toString(36).substring(2, 7)}`,
       id: 'kindan-dormageddon-x',
@@ -342,12 +398,12 @@ function createKindanCard(
       civilization: ['fire', 'darkness'],
       type: 'creature',
       power: 99999,
-      text: '【禁断爆発】ゲーム開始時、封印を4つ付けてバトルゾーンに置く。封印がすべてなくなった時、裏返して「終焉の禁断 ドルマゲドンX」に禁断爆発する。',
+      text: '【禁断爆発】ゲーム開始時、四隅（左上・右上・左下・右下）に封印を1つずつ付けて置く。右下は最後に外し、4つすべて外れたら裏返して「終焉の禁断 ドルマゲドンX」に禁断爆発する。',
       imageUrl: frontImageUrl || '',
       kindanAwakenedImageUrl: backImageUrl || frontImageUrl || '',
       tapped: false,
       faceUp: true,
-      underCards: seals,
+      underCards: cornerSeals,
       kindanRole: 'dormageddon',
       kindanAwakened: false,
       ignored: false,
@@ -436,6 +492,7 @@ function isD2FieldCard(card: Partial<CardInstance> | null | undefined): boolean 
   if (!card) return false;
   return !!card.isD2Field || card.type === 'field';
 }
+
 function getEffectiveCardDisplay(card: Partial<BattleCardInstance>) {
   if (card.kindanRole) {
     return {
@@ -443,7 +500,7 @@ function getEffectiveCardDisplay(card: Partial<BattleCardInstance>) {
       imageUrl: card.kindanAwakened
         ? card.kindanAwakenedImageUrl || card.imageUrl
         : card.imageUrl,
-      isHorizontal: false,
+      isHorizontal: card.kindanRole === 'dormageddon',
       baseRotationDeg: 0,
     };
   }
@@ -513,7 +570,13 @@ function BattleRoomContent() {
   const [soundBoardOpen, setSoundBoardOpen] = useState<boolean>(false);
   const [directAttackModalOpen, setDirectAttackModalOpen] = useState<boolean>(false);
   const [defenseSubMode, setDefenseSubMode] = useState<'main' | 'revZero' | 'blocker'>('main');
-const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false);
+  const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false);
+
+  // 禁断解放（禁断爆発）時の「相手の全クリーチャーに封印を付ける」確認モーダル
+  const [kindanReleaseSealModal, setKindanReleaseSealModal] = useState<{
+    kindanName: string;
+    targetCount: number;
+  } | null>(null);
 
   // モーダル内の表示回転角度（反時計回りに -90° ずつ）
   const [inspectRotationDeg, setInspectRotationDeg] = useState<number>(0);
@@ -677,6 +740,9 @@ const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false)
     card: BattleCardInstance;
     fromEquippedParentId?: string;
   } | null>(null);
+  const [kindanSealPrompt, setKindanSealPrompt] = useState<{
+  selectedTargetIds: string[];
+} | null>(null);
 
   // 墓地横並びモーダル内でタップされたカード
   const [selectedGraveCard, setSelectedGraveCard] = useState<BattleCardInstance | null>(null);
@@ -1024,7 +1090,7 @@ const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false)
     !!activeAttackTarget &&
     activeAttackTarget.defenderPlayerId === myPlayerId;
 
-const isTargetOfAttack = (
+  const isTargetOfAttack = (
     cardInstanceId: string,
     zone: 'shields' | 'battleZone',
     isTargetSideMine: boolean,
@@ -1262,6 +1328,7 @@ const isTargetOfAttack = (
     await updateMyState({ battleZone: updatedBZ });
     setSelectedCard(null);
   };
+
   const handleActivateD2Switch = async (targetCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
     setSelectedCard(null);
@@ -1322,6 +1389,7 @@ const isTargetOfAttack = (
     setInspectCard(null);
   };
 
+  // ドキンダムX用：封印を1枚外す
   const handleRemoveOneSeal = async (kindanCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
     const seals = kindanCard.underCards || [];
@@ -1333,6 +1401,7 @@ const isTargetOfAttack = (
       tapped: false,
       underCards: [],
       ignored: false,
+      sealCorner: undefined,
     };
     const remainingSeals = seals.slice(0, -1);
 
@@ -1354,17 +1423,87 @@ const isTargetOfAttack = (
     setSelectedCard({ card: updatedKindan, zone: 'battleZone' });
   };
 
+  // ドルマゲドンX用：指定した角（左上・右上・左下・右下）の封印を外す（右下は最後固定）
+  const handleRemoveCornerSeal = async (
+    kindanCard: BattleCardInstance,
+    corner: DormageddonCorner
+  ) => {
+    if (!me || isSpectator) return;
+    const normalizedSeals = normalizeDormageddonSeals(kindanCard.underCards || []);
+    const otherThreeRemain = normalizedSeals.some(
+      (s) => s.sealCorner && s.sealCorner !== 'bottomRight'
+    );
+
+    if (corner === 'bottomRight' && otherThreeRemain) {
+      return alert('右下の封印は最後固定です！先に左上・右上・左下の封印を外してください。');
+    }
+
+    const targetSeal = normalizedSeals.find((s) => s.sealCorner === corner);
+    if (!targetSeal) return alert('その角の封印はすでに外れています');
+
+    const removedSeal: BattleCardInstance = {
+      ...targetSeal,
+      faceUp: true,
+      tapped: false,
+      underCards: [],
+      ignored: false,
+      sealCorner: undefined,
+    };
+    const remainingSeals = normalizedSeals.filter(
+      (s) => s.instanceId !== targetSeal.instanceId
+    );
+
+    const updatedKindan: BattleCardInstance = {
+      ...kindanCard,
+      underCards: remainingSeals,
+    };
+
+    const nextBZ = (me.battleZone || []).map((c) =>
+      c.instanceId === kindanCard.instanceId ? updatedKindan : c
+    );
+    const nextGrave = [...(me.graveyard || []), removedSeal];
+
+    const cornerInfo = CORNER_LABELS[corner];
+    await updateMyState(
+      {
+        battleZone: nextBZ,
+        graveyard: nextGrave,
+      },
+      true,
+      {
+        sound: 'ability',
+        cutIn: {
+          type: 'ability',
+          playerName: me.name,
+          card: updatedKindan,
+          subText: `🔓 【${cornerInfo.short}】の封印解除！効果：${cornerInfo.effect}`,
+        },
+      }
+    );
+
+    setSelectedCard({ card: updatedKindan, zone: 'battleZone' });
+  };
+
   const handleAddOneSealFromDeck = async (kindanCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
     if ((me.deck || []).length === 0) return alert('山札がありません');
 
     const nextDeck = [...(me.deck || [])];
+    let assignedCorner: DormageddonCorner | undefined = undefined;
+    if (kindanCard.kindanRole === 'dormageddon') {
+      const normalized = normalizeDormageddonSeals(kindanCard.underCards || []);
+      const used = new Set(normalized.map((s) => s.sealCorner));
+      assignedCorner =
+        DORMAGEDDON_CORNERS.find((c) => !used.has(c)) || 'bottomRight';
+    }
+
     const newSeal: BattleCardInstance = {
       ...nextDeck.shift()!,
       faceUp: false,
       tapped: false,
       underCards: [],
       ignored: false,
+      sealCorner: assignedCorner,
     };
 
     const updatedKindan: BattleCardInstance = {
@@ -1384,8 +1523,65 @@ const isTargetOfAttack = (
     setSelectedCard({ card: updatedKindan, zone: 'battleZone' });
   };
 
+  // 禁断解放（禁断爆発）時の効果：相手のバトルゾーンの全クリーチャーに相手の山札から封印を1つずつ付ける
+  const handleSealAllOpponentCreatures = async () => {
+    if (!me || !opponent || !topPlayerId || isSpectator) return;
+    await applyRoomUpdate(
+      (cur) => {
+        const curPlayers = cur.players || {};
+        const curOpp = curPlayers[topPlayerId];
+        if (!curOpp) return cur;
+
+        const oppDeckCopy = [...(curOpp.deck || [])];
+        let sealedCount = 0;
+
+        const nextOppBZ = (curOpp.battleZone || []).map((c) => {
+          if (c.kindanRole || isD2FieldCard(c)) return c;
+          if (oppDeckCopy.length === 0) return c;
+          const sealCard: BattleCardInstance = {
+            ...oppDeckCopy.shift()!,
+            faceUp: false,
+            tapped: false,
+            underCards: [],
+            ignored: false,
+          };
+          sealedCount += 1;
+          return {
+            ...c,
+            underCards: [...(c.underCards || []), sealCard],
+          };
+        });
+
+        if (sealedCount === 0) return cur;
+
+        return {
+          ...cur,
+          players: {
+            ...curPlayers,
+            [topPlayerId]: {
+              ...curOpp,
+              deck: oppDeckCopy,
+              battleZone: nextOppBZ,
+            },
+          },
+        };
+      },
+      { sound: 'kindanRelease' },
+      true
+    );
+    setKindanReleaseSealModal(null);
+  };
+
   const handleToggleKindanAwaken = async (kindanCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
+    if (
+      !kindanCard.kindanAwakened &&
+      kindanCard.kindanRole === 'dormageddon' &&
+      (kindanCard.underCards?.length || 0) > 0
+    ) {
+      return alert('ドルマゲドンXは四隅の封印をすべて外してから禁断爆発してください！');
+    }
+
     const nextAwakened = !kindanCard.kindanAwakened;
     const awakenedName =
       kindanCard.kindanRole === 'dokindam'
@@ -1425,7 +1621,24 @@ const isTargetOfAttack = (
           }
         : undefined
     );
+
+    // 禁断解放（禁断爆発）した時、相手にクリーチャーがいれば全体封印モーダルを表示
+    if (nextAwakened && opponent) {
+      const oppTargets = (opponent.battleZone || []).filter(
+        (c) => !c.kindanRole && !isD2FieldCard(c)
+      );
+      if (oppTargets.length > 0 && (opponent.deck || []).length > 0) {
+        setKindanReleaseSealModal({
+          kindanName:
+            kindanCard.kindanRole === 'dokindam'
+              ? '伝説の禁断 ドキンダムX'
+              : '終焉の禁断 ドルマゲドンX',
+          targetCount: oppTargets.length,
+        });
+      }
+    }
   };
+
   // 超次元ゾーンからバトルゾーンへ出す
   const handleDeployFromSuperDimension = async (sdCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
@@ -1465,6 +1678,56 @@ const isTargetOfAttack = (
         },
       }
     );
+  };
+
+  // 超次元ゾーンから手札・マナ・墓地・シールド・山札へ移動する（超次元送りにされたメインカード等も戻せる）
+  const handleMoveFromSuperDimension = async (
+    sdCard: BattleCardInstance,
+    toZone: 'hand' | 'mana' | 'graveyard' | 'shields' | 'deckTop' | 'deckBottom'
+  ) => {
+    if (!me || isSpectator) return;
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    const nextSD = currentSD.filter((c) => c.instanceId !== sdCard.instanceId);
+
+    const isFaceUpDest =
+      toZone !== 'shields' && toZone !== 'deckTop' && toZone !== 'deckBottom';
+    const assignedSlot =
+      toZone === 'shields' ? getNextEmptyOrNewSlot(shields) : undefined;
+
+    const movedCard: BattleCardInstance = {
+      ...sdCard,
+      tapped: false,
+      faceUp: isFaceUpDest,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      equippedWeapons: [],
+      shieldOverlaySlot: assignedSlot,
+    };
+
+    const nextDeck = [...deck];
+    const nextHand = [...hand];
+    const nextMana = [...mana];
+    const nextGrave = [...graveyard];
+    const nextShields = [...shields];
+
+    if (toZone === 'hand') nextHand.push(movedCard);
+    if (toZone === 'mana') nextMana.push(movedCard);
+    if (toZone === 'graveyard') nextGrave.push(movedCard);
+    if (toZone === 'shields') nextShields.push(movedCard);
+    if (toZone === 'deckTop') nextDeck.unshift(movedCard);
+    if (toZone === 'deckBottom') nextDeck.push(movedCard);
+
+    setSelectedSdCard(null);
+    setSdOpen(false);
+    await updateMyState({
+      superDimension: nextSD,
+      deck: nextDeck,
+      hand: nextHand,
+      mana: nextMana,
+      graveyard: nextGrave,
+      shields: nextShields,
+    });
   };
 
   // バトルゾーンの超次元カードを覚醒・龍解（表裏反転＆向き自動切替）
@@ -1542,6 +1805,109 @@ const isTargetOfAttack = (
       battleZone: nextBZ,
       graveyard: [...graveyard, ...returnedUnder],
       superDimension: [...currentSD, resetSdCard],
+    });
+  };
+
+  // 任意のゾーン（手札・バトルゾーン・マナ・墓地・シールド・山札）のカードを超次元ゾーンへ送る
+  const handleSendToSuperDimension = async (
+    card: BattleCardInstance,
+    fromZone: ZoneType | 'deck'
+  ) => {
+    if (!me || isSpectator) return;
+
+    const nextDeck =
+      fromZone === 'deck'
+        ? deck.filter((c) => c.instanceId !== card.instanceId)
+        : [...deck];
+    const nextHand =
+      fromZone === 'hand'
+        ? hand.filter((c) => c.instanceId !== card.instanceId)
+        : [...hand];
+    const nextMana =
+      fromZone === 'mana'
+        ? mana.filter((c) => c.instanceId !== card.instanceId)
+        : [...mana];
+    const nextShields =
+      fromZone === 'shields'
+        ? shields.filter((c) => c.instanceId !== card.instanceId)
+        : [...shields];
+    const nextGrave =
+      fromZone === 'graveyard'
+        ? graveyard.filter((c) => c.instanceId !== card.instanceId)
+        : [...graveyard];
+
+    const detachedWeapons: BattleCardInstance[] = [];
+    const nextBZ =
+      fromZone === 'battleZone'
+        ? battleZone
+            .filter((c) => c.instanceId !== card.instanceId)
+            .map((c) => {
+              if (c.equippedWeapons && c.equippedWeapons.length > 0) {
+                return {
+                  ...c,
+                  equippedWeapons: c.equippedWeapons.filter(
+                    (w) => w.instanceId !== card.instanceId
+                  ),
+                };
+              }
+              return c;
+            })
+        : [...battleZone];
+
+    if (fromZone === 'battleZone' && card.equippedWeapons && card.equippedWeapons.length > 0) {
+      card.equippedWeapons.forEach((w) => {
+        detachedWeapons.push({
+          ...w,
+          tapped: false,
+          faceUp: true,
+          underCards: [],
+          ignored: false,
+          sdAwakened: false,
+          equippedWeapons: [],
+          shieldOverlaySlot: undefined,
+        });
+      });
+    }
+
+    const returnedUnder: BattleCardInstance[] =
+      fromZone === 'battleZone' && card.underCards
+        ? card.underCards.map((u) => ({
+            ...u,
+            tapped: false,
+            faceUp: true,
+            underCards: [],
+            ignored: false,
+          }))
+        : [];
+
+    const resetCard: BattleCardInstance = {
+      ...card,
+      tapped: false,
+      faceUp: true,
+      underCards: [],
+      ignored: false,
+      sdAwakened: false,
+      equippedWeapons: [],
+      shieldOverlaySlot: undefined,
+    };
+
+    const currentSD = (me.superDimension || []) as BattleCardInstance[];
+    setSelectedCard(null);
+    setSelectedGraveCard(null);
+    setSelectedManaCard(null);
+    setSelectedDeckCard(null);
+    setManaListOpen(false);
+    setGraveSearchOpen(false);
+    setDeckSearchOpen(false);
+
+    await updateMyState({
+      deck: nextDeck,
+      hand: nextHand,
+      mana: nextMana,
+      shields: nextShields,
+      battleZone: nextBZ,
+      graveyard: [...nextGrave, ...returnedUnder],
+      superDimension: [...currentSD, resetCard, ...detachedWeapons],
     });
   };
 
@@ -1827,6 +2193,7 @@ const isTargetOfAttack = (
             ...(p.mana || []),
             ...(p.shields || []),
             ...(p.graveyard || []),
+            ...(p.superDimension || []).filter((c) => !c.isSuperDimension),
           ];
           (p.battleZone || []).forEach((bz) => {
             if (!bz.kindanRole && !bz.isSuperDimension) {
@@ -5354,25 +5721,101 @@ const handleAttackDeclare = async (
 
             {selectedCard.card.kindanRole && (
               <div className="bg-rose-950/70 border border-rose-500/60 rounded-xl p-2.5 space-y-2">
-                <div className="text-[11px] font-bold text-rose-200 text-center">
-                  🔥 禁断・封印コントロール（コマンド召喚時などに1枚ずつ外します）
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
-                  <button
-                    onClick={() => handleRemoveOneSeal(selectedCard.card)}
-                    disabled={(selectedCard.card.underCards?.length || 0) === 0}
-                    className="py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 rounded-lg"
-                  >
-                    🔓 封印を1枚外す（墓地へ）
-                  </button>
-                  <button
-                    onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
-                    disabled={deck.length === 0}
-                    className="py-2.5 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg"
-                  >
-                    🔒 山札から封印を1枚乗せる
-                  </button>
-                </div>
+                {selectedCard.card.kindanRole === 'dormageddon' ? (
+                  <>
+                    <div className="text-[11px] font-extrabold text-amber-300 text-center">
+                      💀 ドルマゲドンX 四隅封印コントロール（右下は最後固定）
+                    </div>
+                    {(() => {
+                      const normSeals = normalizeDormageddonSeals(
+                        selectedCard.card.underCards || []
+                      );
+                      const hasOtherThree = normSeals.some(
+                        (s) => s.sealCorner && s.sealCorner !== 'bottomRight'
+                      );
+                      return (
+                        <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold">
+                          {DORMAGEDDON_CORNERS.map((corner) => {
+                            const hasSeal = normSeals.some((s) => s.sealCorner === corner);
+                            const isLockedBottomRight =
+                              corner === 'bottomRight' && hasOtherThree;
+                            const info = CORNER_LABELS[corner];
+                            return (
+                              <button
+                                key={corner}
+                                type="button"
+                                onClick={() =>
+                                  handleRemoveCornerSeal(selectedCard.card, corner)
+                                }
+                                disabled={!hasSeal || isLockedBottomRight}
+                                className={`p-2 rounded-lg border text-left transition flex flex-col justify-between ${
+                                  !hasSeal
+                                    ? 'bg-slate-900/70 border-slate-700 text-slate-500'
+                                    : isLockedBottomRight
+                                    ? 'bg-slate-800/90 border-rose-500/40 text-rose-300/70 cursor-not-allowed'
+                                    : 'bg-gradient-to-br from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 border-yellow-200 text-slate-950 shadow'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span>
+                                    {!hasSeal
+                                      ? `✅ ${info.short}`
+                                      : isLockedBottomRight
+                                      ? `🔒 ${info.short}`
+                                      : `🔓 ${info.short}`}
+                                  </span>
+                                  <span className="text-[9px] px-1 rounded bg-black/20">
+                                    {!hasSeal
+                                      ? '解除済'
+                                      : isLockedBottomRight
+                                      ? '最後固定'
+                                      : '外す'}
+                                  </span>
+                                </div>
+                                <div className="text-[9px] mt-1 opacity-90 leading-tight">
+                                  {info.effect}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                    <button
+                      onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
+                      disabled={
+                        deck.length === 0 ||
+                        (selectedCard.card.underCards?.length || 0) >= 4
+                      }
+                      className="w-full py-2 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg text-xs font-extrabold"
+                    >
+                      🔒 山札から空いている角に封印を1枚乗せる
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[11px] font-bold text-rose-200 text-center">
+                      🔥 禁断・封印コントロール（コマンド召喚時などに1枚ずつ外します）
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
+                      <button
+                        onClick={() => handleRemoveOneSeal(selectedCard.card)}
+                        disabled={(selectedCard.card.underCards?.length || 0) === 0}
+                        className="py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 rounded-lg"
+                      >
+                        🔓 封印を1枚外す（墓地へ）
+                      </button>
+                      <button
+                        onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
+                        disabled={deck.length === 0}
+                        className="py-2.5 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg"
+                      >
+                        🔒 山札から封印を1枚乗せる
+                      </button>
+                    </div>
+                  </>
+                )}
+
                 <button
                   onClick={() => handleToggleKindanAwaken(selectedCard.card)}
                   className={`w-full py-2.5 rounded-lg text-xs sm:text-sm font-extrabold transition ${
@@ -5631,6 +6074,18 @@ const handleAttackDeclare = async (
                       : '🌑 暗くする（攻撃・ブロック不可／無視の目印）'}
                   </button>
                 </>
+              )}
+
+              {/* 禁断以外の任意のカードをいつでも超次元ゾーンへ送るボタン */}
+              {!selectedCard.card.kindanRole && !selectedCard.card.isSuperDimension && (
+                <button
+                  onClick={() =>
+                    handleSendToSuperDimension(selectedCard.card, selectedCard.zone)
+                  }
+                  className="py-2 bg-purple-950 hover:bg-purple-900 border border-purple-400/70 text-purple-200 rounded col-span-2 font-extrabold"
+                >
+                  🌌 超次元ゾーンへ送る
+                </button>
               )}
             </div>
 
@@ -6625,9 +7080,6 @@ const handleAttackDeclare = async (
         </div>
       )}
 
-      
-      
-
       {/* ================= 自分の超次元ゾーンモーダル（全画面・特大横スライドUI） ================= */}
       {!isSpectator && sdOpen && (
         <div
@@ -6648,7 +7100,7 @@ const handleAttackDeclare = async (
                   🌌 {me?.name || '自分'}の超次元ゾーン ({superDimension.length}枚)
                 </h3>
                 <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップするとバトルゾーンに出すボタンが出ます
+                  横にスライドして確認 ／ タップするとバトルゾーンに出す・他ゾーンへ送るボタンが出ます
                 </p>
               </div>
               <button
@@ -6665,7 +7117,7 @@ const handleAttackDeclare = async (
             {/* 特大カード横スライド一覧 */}
             {superDimension.length === 0 ? (
               <p className="text-sm text-slate-400 my-auto text-center">
-                超次元ゾーンにカードはありません（デッキ編集画面から追加できます）
+                超次元ゾーンにカードはありません（デッキ編集画面または各カードメニューから追加できます）
               </p>
             ) : (
               <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
@@ -6741,7 +7193,7 @@ const handleAttackDeclare = async (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
-                    className="w-full py-3 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+                    className="w-full py-2.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
                   >
                     🌌 バトルゾーンに出す！
                   </button>
@@ -6752,9 +7204,59 @@ const handleAttackDeclare = async (
                       setSelectedSdCard(null);
                       setEquippingWeapon({ card: target });
                     }}
-                    className="w-full py-3 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white border border-cyan-300/70 rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+                    className="w-full py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white border border-cyan-300/70 rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
                   >
                     ⚔️ クリーチャーに装備する
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px] font-extrabold">
+                  <button
+                    onClick={() =>
+                      handleMoveFromSuperDimension(selectedSdCard, 'hand')
+                    }
+                    className="py-2 bg-sky-700 hover:bg-sky-600 rounded-lg"
+                  >
+                    手札へ
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleMoveFromSuperDimension(selectedSdCard, 'mana')
+                    }
+                    className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
+                  >
+                    マナへ
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleMoveFromSuperDimension(selectedSdCard, 'graveyard')
+                    }
+                    className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
+                  >
+                    墓地へ
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleMoveFromSuperDimension(selectedSdCard, 'shields')
+                    }
+                    className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
+                  >
+                    盾へ(裏)
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleMoveFromSuperDimension(selectedSdCard, 'deckTop')
+                    }
+                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
+                  >
+                    山札の上
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleMoveFromSuperDimension(selectedSdCard, 'deckBottom')
+                    }
+                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
+                  >
+                    山札の下
                   </button>
                 </div>
               </div>
@@ -6828,6 +7330,39 @@ const handleAttackDeclare = async (
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 禁断解放（禁断爆発）全体封印確認モーダル ================= */}
+      {!isSpectator && kindanReleaseSealModal && (
+        <div className="fixed inset-0 bg-black/90 flex items-center justify-center p-4 z-50">
+          <div className="bg-gradient-to-b from-rose-950 via-slate-900 to-slate-950 border-2 border-amber-400 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-2xl text-center">
+            <span className="inline-block px-3 py-0.5 bg-rose-600 text-white text-xs font-extrabold rounded-full">
+              🔥 禁断解放・禁断爆発効果！
+            </span>
+            <h3 className="font-extrabold text-base sm:text-lg text-amber-300">
+              「{kindanReleaseSealModal.kindanName}」の効果発動
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+              相手のバトルゾーンにいるクリーチャー（{kindanReleaseSealModal.targetCount}体）すべてに、相手の山札の上から1枚ずつ裏向きで封印を付けますか？
+            </p>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setKindanReleaseSealModal(null)}
+                className="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs font-bold"
+              >
+                スキップ
+              </button>
+              <button
+                type="button"
+                onClick={handleSealAllOpponentCreatures}
+                className="flex-[2] py-2.5 bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+              >
+                🔒 相手全体に封印を付ける！
+              </button>
+            </div>
           </div>
         </div>
       )}

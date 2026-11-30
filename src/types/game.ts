@@ -2,6 +2,8 @@ export type Civilization = 'fire' | 'water' | 'nature' | 'light' | 'darkness' | 
 
 export type KindanType = 'none' | 'dokindam' | 'dormageddon';
 
+export type DormageddonCorner = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
+
 export interface CardData {
   id: string;
   name: string;
@@ -34,6 +36,7 @@ export interface CardInstance extends CardData {
   tapped: boolean;
   faceUp: boolean;
   underCards: CardInstance[];
+  sealCorner?: DormageddonCorner;
   kindanRole?: 'dokindam' | 'dormageddon';
   kindanAwakened?: boolean;
   kindanAwakenedImageUrl?: string;

@@ -40,8 +40,6 @@ function DeckBuilderContent() {
   const [uploading, setUploading] = useState(false);
   const [sdUploadingKey, setSdUploadingKey] = useState<string | null>(null);
   const [loadingEdit, setLoadingEdit] = useState(false);
-
-  const [targetCardCount, setTargetCardCount] = useState<40 | 39>(40);
   const [singleUrl, setSingleUrl] = useState('');
 
   // 編集モードの場合、Supabaseから対象デッキを読み込んでメインカードと超次元カードに振り分け
@@ -96,13 +94,6 @@ function DeckBuilderContent() {
           }
         });
 
-        const loadedMainTotal = grouped.reduce((sum, item) => sum + item.count, 0);
-        if (loadedMainTotal === 39) {
-          setTargetCardCount(39);
-        } else {
-          setTargetCardCount(40);
-        }
-
         setItems(grouped);
         setSdItems(loadedSd);
       })
@@ -124,21 +115,16 @@ function DeckBuilderContent() {
     try {
       const fileArray = Array.from(files);
       const newItems: BuilderCardItem[] = [];
-      let currentTotal = totalCards;
 
       for (const file of fileArray) {
         const publicUrl = await uploadCardImageToSupabase(file, 'deck-cards', 960);
-        const remaining = targetCardCount - currentTotal;
-        const initialCount = remaining >= 4 ? 4 : remaining > 0 ? remaining : 1;
-        currentTotal += initialCount;
-
         const cleanName = file.name.replace(/\.[^/.]+$/, '');
 
         newItems.push({
           tempId: Math.random().toString(36).substring(2, 9),
           name: cleanName || 'カード',
           imageUrl: publicUrl,
-          count: initialCount,
+          count: 4,
           isShieldTrigger: false,
           isD2Field: false,
         });
@@ -154,11 +140,9 @@ function DeckBuilderContent() {
     }
   };
 
-  // URL貼り付けで1枚追加
+  // URL貼り付けで追加
   const handleAddByUrl = () => {
     if (!singleUrl.trim()) return;
-    const remaining = targetCardCount - totalCards;
-    const initialCount = remaining >= 4 ? 4 : remaining > 0 ? remaining : 1;
 
     setItems((prev) => [
       ...prev,
@@ -166,7 +150,7 @@ function DeckBuilderContent() {
         tempId: Math.random().toString(36).substring(2, 9),
         name: `カード ${prev.length + 1}`,
         imageUrl: singleUrl.trim(),
-        count: initialCount,
+        count: 4,
         isShieldTrigger: false,
         isD2Field: false,
       },
@@ -175,8 +159,9 @@ function DeckBuilderContent() {
   };
 
   const setExactCount = (tempId: string, newCount: number) => {
+    const safeCount = Math.max(1, Math.min(60, Math.floor(newCount) || 1));
     setItems((prev) =>
-      prev.map((item) => (item.tempId === tempId ? { ...item, count: newCount } : item))
+      prev.map((item) => (item.tempId === tempId ? { ...item, count: safeCount } : item))
     );
   };
 
@@ -269,11 +254,11 @@ function DeckBuilderContent() {
     }
   };
 
-  // Supabaseの共有デッキ一覧に保存（メイン39/40枚＋超次元カードを1デッキとして保存）
+  // Supabaseの共有デッキ一覧に保存（枚数制限なし・自由枚数＋超次元カードを1デッキとして保存）
   const handleSaveDeck = async () => {
     if (!deckName.trim()) return alert('デッキ名を入力してください');
-    if (totalCards !== targetCardCount) {
-      return alert(`現在 ${totalCards} 枚です。ちょうど${targetCardCount}枚にしてください！`);
+    if (totalCards < 1) {
+      return alert('メインデッキに1枚以上カードを入れてください！');
     }
 
     for (let i = 0; i < sdItems.length; i++) {
@@ -333,10 +318,10 @@ function DeckBuilderContent() {
         description:
           description.trim() ||
           (sdItems.length > 0
-            ? `カスタム${targetCardCount}枚＋超次元${sdItems.length}枚デッキ`
-            : targetCardCount === 39
+            ? `カスタム${totalCards}枚＋超次元${sdItems.length}枚デッキ`
+            : totalCards === 39
             ? 'ドキンダムX用 39枚カスタムデッキ'
-            : '画像から作成したカスタム40枚デッキ'),
+            : `カスタム${totalCards}枚デッキ`),
         cards,
       });
 
@@ -367,7 +352,7 @@ function DeckBuilderContent() {
       <div className="w-full max-w-3xl bg-slate-800 rounded-xl p-4 sm:p-6 border border-slate-700 space-y-5">
         <div className="flex justify-between items-center">
           <h1 className="text-lg sm:text-xl font-bold text-amber-400">
-            {editId ? '共有デッキの編集' : `画像から${targetCardCount}枚共有デッキ作成`}
+            {editId ? '共有デッキの編集' : '画像から共有デッキ作成（枚数自由）'}
           </h1>
           <button
             onClick={() => router.push('/')}
@@ -385,7 +370,7 @@ function DeckBuilderContent() {
               type="text"
               value={deckName}
               onChange={(e) => setDeckName(e.target.value)}
-              placeholder="例：赤単速攻、5c蒼龍、モルトNEXTなど"
+              placeholder="例：赤単速攻、60枚コントロール、モルトNEXTなど"
               className="w-full px-3 py-2 rounded bg-slate-700 border border-slate-600 text-sm focus:outline-none focus:border-amber-400"
             />
           </div>
@@ -395,46 +380,9 @@ function DeckBuilderContent() {
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="例：タロウ作 / ガチ構築"
+              placeholder="例：タロウ作 / 60枚構築"
               className="w-full px-3 py-2 rounded bg-slate-700 border border-slate-600 text-sm focus:outline-none focus:border-amber-400"
             />
-          </div>
-        </div>
-
-        {/* デッキ枚数モード選択（40枚 / ドキンダムX用39枚） */}
-        <div className="bg-slate-900/90 p-3 rounded-xl border border-amber-500/40 space-y-2">
-          <div className="text-xs font-extrabold text-amber-300">
-            デッキ枚数ルール選択
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setTargetCardCount(40)}
-              className={`py-2 px-3 rounded-lg border text-center transition ${
-                targetCardCount === 40
-                  ? 'bg-amber-500 border-amber-300 text-slate-950 font-extrabold shadow'
-                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              通常デッキ（40枚）
-              <span className="block text-[10px] font-normal opacity-85">
-                通常の構築・ドルマゲドンXなど
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTargetCardCount(39)}
-              className={`py-2 px-3 rounded-lg border text-center transition ${
-                targetCardCount === 39
-                  ? 'bg-rose-600 border-amber-300 text-white font-extrabold shadow'
-                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              🔥 ドキンダムX用（39枚）
-              <span className="block text-[10px] font-normal opacity-85">
-                禁断〜封印されしX〜を1枚枠として扱う構築
-              </span>
-            </button>
           </div>
         </div>
 
@@ -442,7 +390,7 @@ function DeckBuilderContent() {
         <div className="bg-slate-900/90 p-4 rounded-xl border-2 border-dashed border-sky-500/60 space-y-3">
           <div className="text-center space-y-1">
             <div className="text-sm font-bold text-sky-400">
-              メイン{targetCardCount}枚のカード画像をまとめて追加（一括アップロード）
+              メインデッキのカード画像をまとめて追加（39枚・40枚・60枚など何枚でもOK）
             </div>
             <p className="text-[11px] text-slate-400">
               ShiftやCtrl（スマホなら複数選択）で何枚でも一気に追加できます
@@ -487,16 +435,12 @@ function DeckBuilderContent() {
             メインデッキ:{' '}
             <span
               className={`text-lg ${
-                totalCards === targetCardCount
-                  ? 'text-emerald-400'
-                  : totalCards > targetCardCount
-                  ? 'text-rose-400'
-                  : 'text-amber-400'
+                totalCards > 0 ? 'text-emerald-400' : 'text-amber-400'
               }`}
             >
               {totalCards}
             </span>{' '}
-            / {targetCardCount}枚
+            枚
             {sdItems.length > 0 && (
               <span className="ml-2 text-xs text-purple-300 font-extrabold">
                 ＋ 超次元 {sdItems.length}枚
@@ -504,11 +448,11 @@ function DeckBuilderContent() {
             )}
           </div>
           <div className="text-xs text-slate-300">
-            {totalCards === targetCardCount
-              ? `✅ ちょうど${targetCardCount}枚！保存できます`
-              : totalCards > targetCardCount
-              ? `⚠️ ${totalCards - targetCardCount}枚オーバーしています`
-              : `あと ${targetCardCount - totalCards} 枚`}
+            {totalCards === 39
+              ? '🔥 39枚構築（トップ画面でドキンダムX自動選択）'
+              : totalCards > 0
+              ? '✅ 好きな枚数のまま保存できます'
+              : 'カードを1枚以上追加してください'}
           </div>
         </div>
 
@@ -558,6 +502,27 @@ function DeckBuilderContent() {
                       ×{num}
                     </button>
                   ))}
+                </div>
+
+                {/* 5枚以上（無制限投入カードなど）用の±調整 */}
+                <div className="flex items-center justify-center gap-1.5 w-full">
+                  <button
+                    type="button"
+                    onClick={() => setExactCount(item.tempId, Math.max(1, item.count - 1))}
+                    className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-xs font-bold"
+                  >
+                    −
+                  </button>
+                  <span className="text-[11px] font-extrabold text-amber-300">
+                    {item.count}枚
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setExactCount(item.tempId, item.count + 1)}
+                    className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-xs font-bold"
+                  >
+                    ＋
+                  </button>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 w-full">
@@ -799,16 +764,16 @@ function DeckBuilderContent() {
         {/* 保存ボタン */}
         <button
           onClick={handleSaveDeck}
-          disabled={saving || totalCards !== targetCardCount}
+          disabled={saving || totalCards < 1}
           className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-500 text-slate-950 font-bold rounded-lg transition text-sm"
         >
           {saving
             ? '保存中...'
-            : totalCards === targetCardCount
+            : totalCards >= 1
             ? editId
               ? '変更を上書き保存する'
-              : `このデッキを保存する（メイン${targetCardCount}枚${sdItems.length > 0 ? `＋超次元${sdItems.length}枚` : ''}）`
-            : `メインデッキを${targetCardCount}枚にしてください（現在 ${totalCards} 枚）`}
+              : `このデッキを保存する（メイン${totalCards}枚${sdItems.length > 0 ? `＋超次元${sdItems.length}枚` : ''}）`
+            : 'メインデッキに1枚以上カードを入れてください'}
         </button>
       </div>
     </main>
