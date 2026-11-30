@@ -578,6 +578,14 @@ function BattleRoomContent() {
     targetCount: number;
   } | null>(null);
 
+  // 任意のクリーチャーに封印を付けるモーダル用（相手・自分のクリーチャー両対応）
+  const [sealAttachModal, setSealAttachModal] = useState<{
+    targetCard: BattleCardInstance;
+    isOpponentTarget: boolean;
+    sourceZone: 'deck' | 'hand';
+    selectedHandCardId: string | null;
+  } | null>(null);
+
   // モーダル内の表示回転角度（反時計回りに -90° ずつ）
   const [inspectRotationDeg, setInspectRotationDeg] = useState<number>(0);
   const [selectedRotationDeg, setSelectedRotationDeg] = useState<number>(0);
@@ -1570,6 +1578,149 @@ function BattleRoomContent() {
       true
     );
     setKindanReleaseSealModal(null);
+  };
+
+  // 通常クリーチャーに付いている封印を1枚外して持ち主の墓地へ送る（自分・相手両対応）
+  const handleRemoveCreatureSeal = async (
+    targetCard: BattleCardInstance,
+    isOpponentTarget: boolean,
+    specificSealId?: string
+  ) => {
+    if (!me || isSpectator) return;
+    const targetOwnerId = isOpponentTarget ? topPlayerId : myPlayerId;
+    if (!targetOwnerId) return;
+
+    const seals = (targetCard.underCards || []) as BattleCardInstance[];
+    if (seals.length === 0) return;
+
+    const targetSeal = specificSealId
+      ? seals.find((s) => s.instanceId === specificSealId) || seals[seals.length - 1]
+      : seals[seals.length - 1];
+
+    const remainingSeals = seals.filter((s) => s.instanceId !== targetSeal.instanceId);
+    const removedSeal: BattleCardInstance = {
+      ...targetSeal,
+      faceUp: true,
+      tapped: false,
+      underCards: [],
+      ignored: false,
+      sealCorner: undefined,
+    };
+
+    const updatedTarget: BattleCardInstance = {
+      ...targetCard,
+      underCards: remainingSeals,
+    };
+
+    await applyRoomUpdate(
+      (cur) => {
+        const curPlayers = cur.players || {};
+        const owner = curPlayers[targetOwnerId];
+        if (!owner) return cur;
+        return {
+          ...cur,
+          players: {
+            ...curPlayers,
+            [targetOwnerId]: {
+              ...owner,
+              battleZone: (owner.battleZone || []).map((c) =>
+                c.instanceId === targetCard.instanceId ? updatedTarget : c
+              ),
+              graveyard: [...(owner.graveyard || []), removedSeal],
+            },
+          },
+        };
+      },
+      { sound: 'ability' },
+      true
+    );
+
+    if (isOpponentTarget) {
+      setInspectCard((prev) => (prev ? { ...prev, card: updatedTarget } : null));
+    } else {
+      setSelectedCard((prev) => (prev ? { ...prev, card: updatedTarget } : null));
+    }
+  };
+
+  // 任意のクリーチャーに「山札の上から」または「手札から」封印を1枚付ける（何枚でも重ねられる）
+  const handleConfirmAttachSeal = async () => {
+    if (!me || isSpectator || !sealAttachModal) return;
+    const { targetCard, isOpponentTarget, sourceZone, selectedHandCardId } = sealAttachModal;
+    const targetOwnerId = isOpponentTarget ? topPlayerId : myPlayerId;
+    if (!targetOwnerId) return;
+
+    await applyRoomUpdate(
+      (cur) => {
+        const curPlayers = cur.players || {};
+        const curMe = curPlayers[myPlayerId];
+        const curTargetOwner = curPlayers[targetOwnerId];
+        if (!curMe || !curTargetOwner) return cur;
+
+        let sealSourceCard: BattleCardInstance | undefined;
+        let nextMyDeck = [...(curMe.deck || [])];
+        let nextMyHand = [...(curMe.hand || [])];
+
+        if (sourceZone === 'deck') {
+          if (nextMyDeck.length === 0) return cur;
+          sealSourceCard = nextMyDeck.shift()!;
+        } else {
+          if (!selectedHandCardId) return cur;
+          sealSourceCard = nextMyHand.find((c) => c.instanceId === selectedHandCardId);
+          if (!sealSourceCard) return cur;
+          nextMyHand = nextMyHand.filter((c) => c.instanceId !== selectedHandCardId);
+        }
+
+        const newSeal: BattleCardInstance = {
+          ...sealSourceCard,
+          faceUp: false,
+          tapped: false,
+          underCards: [],
+          ignored: false,
+          shieldOverlaySlot: undefined,
+        };
+
+        const nextTargetBZ = (curTargetOwner.battleZone || []).map((c) =>
+          c.instanceId === targetCard.instanceId
+            ? { ...c, underCards: [...(c.underCards || []), newSeal] }
+            : c
+        );
+
+        if (isOpponentTarget) {
+          return {
+            ...cur,
+            players: {
+              ...curPlayers,
+              [myPlayerId]: {
+                ...curMe,
+                deck: nextMyDeck,
+                hand: nextMyHand,
+              },
+              [targetOwnerId]: {
+                ...curTargetOwner,
+                battleZone: nextTargetBZ,
+              },
+            },
+          };
+        } else {
+          return {
+            ...cur,
+            players: {
+              ...curPlayers,
+              [myPlayerId]: {
+                ...curMe,
+                deck: nextMyDeck,
+                hand: nextMyHand,
+                battleZone: nextTargetBZ,
+              },
+            },
+          };
+        }
+      },
+      { sound: 'ability' },
+      true
+    );
+
+    setSealAttachModal(null);
   };
 
   const handleToggleKindanAwaken = async (kindanCard: BattleCardInstance) => {
@@ -3414,6 +3565,9 @@ const handleAttackDeclare = async (
       zone === 'battleZone' ? (card.equippedWeapons as BattleCardInstance[] | undefined) || [] : [];
     const canClick = isControllable || showFace;
     const isKindan = !!card.kindanRole;
+    const isKindanReleased = isKindan && !!card.kindanAwakened;
+    const hasCreatureSeal =
+      !isKindan && zone === 'battleZone' && underCount > 0 && !card.underCards?.[0]?.faceUp;
     const disp = getEffectiveCardDisplay(card);
     const isD2 = zone === 'battleZone' && isD2FieldCard(card);
     const isSdHorizontal =
@@ -3550,7 +3704,7 @@ const handleAttackDeclare = async (
           </span>
         )}
 
-        {underCount > 0 && (
+        {underCount > 0 && !isKindanReleased && !hasCreatureSeal && (
           <div
             className={`absolute -top-2 -left-1.5 w-full h-full rounded-md border shadow-sm pointer-events-none ${
               isKindan
@@ -3563,11 +3717,9 @@ const handleAttackDeclare = async (
         <div
           className={`relative rounded-md shadow-md overflow-hidden flex flex-col justify-between ${
             isKindan
-              ? `w-16 h-22 sm:w-20 sm:h-26 border-2 ${
-                  card.kindanAwakened
-                    ? 'bg-gradient-to-br from-rose-700 via-amber-600 to-rose-900 border-yellow-300 ring-2 ring-amber-400'
-                    : 'bg-gradient-to-br from-slate-900 via-rose-950 to-purple-950 border-rose-500'
-                } text-white`
+              ? isKindanReleased
+                ? `w-14 h-20 sm:w-16 sm:h-24 bg-slate-800 border border-slate-400 text-white`
+                : `w-16 h-22 sm:w-20 sm:h-26 border-2 bg-gradient-to-br from-slate-900 via-rose-950 to-purple-950 border-rose-500 text-white`
               : showFace
               ? `w-14 h-20 sm:w-16 sm:h-24 bg-slate-800 ${
                   isIgnored ? 'border border-slate-600' : 'border border-slate-400'
@@ -3584,36 +3736,38 @@ const handleAttackDeclare = async (
                   alt={card.name}
                   className="w-full h-full object-cover"
                 />
-                <span
-                  className={`absolute top-0.5 left-0.5 right-0.5 text-center text-[8px] font-extrabold px-1 rounded shadow ${
-                    card.kindanAwakened
-                      ? 'bg-yellow-300 text-slate-950'
-                      : 'bg-rose-600/95 text-white'
-                  }`}
-                >
-                  {card.kindanAwakened ? '🔥 禁断解放！' : '🔒 鼓動 / 封印中'}
-                </span>
-                <span className="absolute bottom-0.5 left-0.5 right-0.5 text-center bg-black/85 border border-amber-400/80 text-amber-300 text-[9px] font-extrabold py-0.5 rounded">
-                  封印 {underCount}枚
-                </span>
+                {!isKindanReleased && (
+                  <>
+                    <span className="absolute top-0.5 left-0.5 right-0.5 text-center text-[8px] font-extrabold px-1 rounded shadow bg-rose-600/95 text-white">
+                      🔒 鼓動 / 封印中
+                    </span>
+                    <span className="absolute bottom-0.5 left-0.5 right-0.5 text-center bg-black/85 border border-amber-400/80 text-amber-300 text-[9px] font-extrabold py-0.5 rounded">
+                      封印 {underCount}枚
+                    </span>
+                  </>
+                )}
               </>
             ) : (
               <div className="p-1 flex flex-col justify-between items-center h-full text-center">
-                <span
-                  className={`w-full text-[8px] font-extrabold px-1 rounded ${
-                    card.kindanAwakened
-                      ? 'bg-yellow-300 text-slate-950'
-                      : 'bg-rose-600 text-white'
-                  }`}
-                >
-                  {card.kindanAwakened ? '🔥 禁断解放！' : '🔒 鼓動 / 封印中'}
-                </span>
-                <div className="text-[9px] sm:text-[10px] font-extrabold leading-tight line-clamp-2 text-amber-200">
-                  {card.kindanRole === 'dokindam' ? 'ドキンダムX' : 'ドルマゲドンX'}
+                {!isKindanReleased && (
+                  <span className="w-full text-[8px] font-extrabold px-1 rounded bg-rose-600 text-white">
+                    🔒 鼓動 / 封印中
+                  </span>
+                )}
+                <div className="text-[9px] sm:text-[10px] font-extrabold leading-tight line-clamp-2 text-amber-200 my-auto">
+                  {card.kindanRole === 'dokindam'
+                    ? isKindanReleased
+                      ? '伝説の禁断 ドキンダムX'
+                      : 'ドキンダムX'
+                    : isKindanReleased
+                    ? '終焉の禁断 ドルマゲドンX'
+                    : 'ドルマゲドンX'}
                 </div>
-                <span className="w-full bg-black/80 border border-amber-400/70 text-amber-300 text-[9px] font-extrabold py-0.5 rounded">
-                  封印 {underCount}枚
-                </span>
+                {!isKindanReleased && (
+                  <span className="w-full bg-black/80 border border-amber-400/70 text-amber-300 text-[9px] font-extrabold py-0.5 rounded">
+                    封印 {underCount}枚
+                  </span>
+                )}
               </div>
             )
           ) : showFace ? (
@@ -3630,7 +3784,7 @@ const handleAttackDeclare = async (
                     ⚡ST
                   </span>
                 )}
-                {underCount > 0 && (
+                {underCount > 0 && !hasCreatureSeal && (
                   <span className="absolute bottom-0.5 left-0.5 bg-purple-600 text-white text-[8px] font-extrabold px-1 rounded shadow">
                     進化+{underCount}
                   </span>
@@ -3662,6 +3816,24 @@ const handleAttackDeclare = async (
             <span className="text-xs font-bold">{slotName}</span>
           )}
         </div>
+
+        {/* クリーチャーの上にシールドの見た目で「封印」カードを重ねて表示 */}
+        {hasCreatureSeal && (
+          <div
+            style={{
+              top: '10px',
+              left: '6px',
+            }}
+            className="absolute w-11 h-14 sm:w-12 sm:h-16 rounded-md bg-indigo-950/95 border-2 border-amber-400 text-amber-300 flex flex-col items-center justify-center shadow-[0_0_12px_rgba(251,191,36,0.85)] z-20 pointer-events-none"
+          >
+            <span className="text-[10px] sm:text-xs font-black tracking-tighter">封印</span>
+            {underCount > 1 && (
+              <span className="mt-0.5 px-1 bg-rose-600 text-white rounded text-[8px] font-extrabold">
+                ×{underCount}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -5428,35 +5600,94 @@ const handleAttackDeclare = async (
               </div>
             )}
 
-            {(inspectCard.card.underCards?.length || 0) > 0 && (
-              <div className="w-full bg-slate-800/80 p-2 rounded-lg text-xs">
-                <div className="text-purple-300 font-bold mb-1">
-                  {inspectCard.card.kindanRole
-                    ? `封印枚数：残り ${inspectCard.card.underCards?.length} 枚（裏向き）`
-                    : `進化元 (${inspectCard.card.underCards?.length}枚)：`}
+           {(inspectCard.card.underCards?.length || 0) > 0 &&
+              !(inspectCard.card.kindanRole && inspectCard.card.kindanAwakened) && (
+                <div className="w-full bg-slate-800/80 p-2 rounded-lg text-xs">
+                  {(() => {
+                    const isSealedCreature =
+                      !inspectCard.card.kindanRole &&
+                      inspectCard.sourceZone === 'battleZone' &&
+                      !inspectCard.card.underCards?.[0]?.faceUp;
+                    return (
+                      <>
+                        <div className="text-purple-300 font-bold mb-1">
+                          {inspectCard.card.kindanRole
+                            ? `封印枚数：残り ${inspectCard.card.underCards?.length} 枚（裏向き）`
+                            : isSealedCreature
+                            ? `🔒 封印カード（${inspectCard.card.underCards?.length}枚・裏向き）：`
+                            : `進化元 (${inspectCard.card.underCards?.length}枚)：`}
+                        </div>
+                        {!inspectCard.card.kindanRole && !isSealedCreature && (
+                          <div className="flex flex-wrap gap-1">
+                            {inspectCard.card.underCards?.map((u) => (
+                              <button
+                                key={u.instanceId}
+                                onClick={() =>
+                                  setInspectCard({ card: u, ownerName: inspectCard.ownerName })
+                                }
+                                className="px-2 py-0.5 bg-purple-900 border border-purple-400 rounded text-[11px]"
+                              >
+                                {u.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
-                {!inspectCard.card.kindanRole && (
-                  <div className="flex flex-wrap gap-1">
-                    {inspectCard.card.underCards?.map((u) => (
-                      <button
-                        key={u.instanceId}
-                        onClick={() =>
-                          setInspectCard({ card: u, ownerName: inspectCard.ownerName })
-                        }
-                        className="px-2 py-0.5 bg-purple-900 border border-purple-400 rounded text-[11px]"
-                      >
-                        {u.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+              )}
 
             {!isSpectator &&
               inspectCard.isOpponentCard &&
               inspectCard.sourceZone === 'battleZone' && (
                 <>
+                  {/* 相手クリーチャーへの封印コントロール */}
+                  {!inspectCard.card.kindanRole && !isD2FieldCard(inspectCard.card) && (
+                    <div className="w-full bg-indigo-950/70 border border-amber-400/60 rounded-xl p-2 space-y-1.5">
+                      <div className="text-[11px] font-extrabold text-amber-300 text-center">
+                        🔒 封印コントロール（何枚でも重ねられます）
+                      </div>
+                      <div
+                        className={`grid ${
+                          (inspectCard.card.underCards?.length || 0) > 0 &&
+                          !inspectCard.card.underCards?.[0]?.faceUp
+                            ? 'grid-cols-2'
+                            : 'grid-cols-1'
+                        } gap-1.5`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = inspectCard.card;
+                            setInspectCard(null);
+                            setSealAttachModal({
+                              targetCard: target,
+                              isOpponentTarget: true,
+                              sourceZone: deck.length > 0 ? 'deck' : 'hand',
+                              selectedHandCardId: hand[0]?.instanceId || null,
+                            });
+                          }}
+                          disabled={deck.length === 0 && hand.length === 0}
+                          className="py-2 px-2 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold rounded-lg text-[11px] shadow transition"
+                        >
+                          🔒 封印を付ける
+                        </button>
+
+                        {(inspectCard.card.underCards?.length || 0) > 0 &&
+                          !inspectCard.card.underCards?.[0]?.faceUp && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCreatureSeal(inspectCard.card, true)}
+                              className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
+                            >
+                              🔓 封印を1枚外す（墓地へ）
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     onClick={() => handleToggleOpponentIgnore(inspectCard.card)}
                     className={`w-full py-2.5 font-extrabold rounded-xl text-xs sm:text-sm shadow-lg transition ${
@@ -5721,98 +5952,102 @@ const handleAttackDeclare = async (
 
             {selectedCard.card.kindanRole && (
               <div className="bg-rose-950/70 border border-rose-500/60 rounded-xl p-2.5 space-y-2">
-                {selectedCard.card.kindanRole === 'dormageddon' ? (
+                {!selectedCard.card.kindanAwakened && (
                   <>
-                    <div className="text-[11px] font-extrabold text-amber-300 text-center">
-                      💀 ドルマゲドンX 四隅封印コントロール（右下は最後固定）
-                    </div>
-                    {(() => {
-                      const normSeals = normalizeDormageddonSeals(
-                        selectedCard.card.underCards || []
-                      );
-                      const hasOtherThree = normSeals.some(
-                        (s) => s.sealCorner && s.sealCorner !== 'bottomRight'
-                      );
-                      return (
-                        <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold">
-                          {DORMAGEDDON_CORNERS.map((corner) => {
-                            const hasSeal = normSeals.some((s) => s.sealCorner === corner);
-                            const isLockedBottomRight =
-                              corner === 'bottomRight' && hasOtherThree;
-                            const info = CORNER_LABELS[corner];
-                            return (
-                              <button
-                                key={corner}
-                                type="button"
-                                onClick={() =>
-                                  handleRemoveCornerSeal(selectedCard.card, corner)
-                                }
-                                disabled={!hasSeal || isLockedBottomRight}
-                                className={`p-2 rounded-lg border text-left transition flex flex-col justify-between ${
-                                  !hasSeal
-                                    ? 'bg-slate-900/70 border-slate-700 text-slate-500'
-                                    : isLockedBottomRight
-                                    ? 'bg-slate-800/90 border-rose-500/40 text-rose-300/70 cursor-not-allowed'
-                                    : 'bg-gradient-to-br from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 border-yellow-200 text-slate-950 shadow'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span>
-                                    {!hasSeal
-                                      ? `✅ ${info.short}`
-                                      : isLockedBottomRight
-                                      ? `🔒 ${info.short}`
-                                      : `🔓 ${info.short}`}
-                                  </span>
-                                  <span className="text-[9px] px-1 rounded bg-black/20">
-                                    {!hasSeal
-                                      ? '解除済'
-                                      : isLockedBottomRight
-                                      ? '最後固定'
-                                      : '外す'}
-                                  </span>
-                                </div>
-                                <div className="text-[9px] mt-1 opacity-90 leading-tight">
-                                  {info.effect}
-                                </div>
-                              </button>
-                            );
-                          })}
+                    {selectedCard.card.kindanRole === 'dormageddon' ? (
+                      <>
+                        <div className="text-[11px] font-extrabold text-amber-300 text-center">
+                          💀 ドルマゲドンX 四隅封印コントロール（右下は最後固定）
                         </div>
-                      );
-                    })()}
-                    <button
-                      onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
-                      disabled={
-                        deck.length === 0 ||
-                        (selectedCard.card.underCards?.length || 0) >= 4
-                      }
-                      className="w-full py-2 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg text-xs font-extrabold"
-                    >
-                      🔒 山札から空いている角に封印を1枚乗せる
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div className="text-[11px] font-bold text-rose-200 text-center">
-                      🔥 禁断・封印コントロール（コマンド召喚時などに1枚ずつ外します）
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
-                      <button
-                        onClick={() => handleRemoveOneSeal(selectedCard.card)}
-                        disabled={(selectedCard.card.underCards?.length || 0) === 0}
-                        className="py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 rounded-lg"
-                      >
-                        🔓 封印を1枚外す（墓地へ）
-                      </button>
-                      <button
-                        onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
-                        disabled={deck.length === 0}
-                        className="py-2.5 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg"
-                      >
-                        🔒 山札から封印を1枚乗せる
-                      </button>
-                    </div>
+                        {(() => {
+                          const normSeals = normalizeDormageddonSeals(
+                            selectedCard.card.underCards || []
+                          );
+                          const hasOtherThree = normSeals.some(
+                            (s) => s.sealCorner && s.sealCorner !== 'bottomRight'
+                          );
+                          return (
+                            <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold">
+                              {DORMAGEDDON_CORNERS.map((corner) => {
+                                const hasSeal = normSeals.some((s) => s.sealCorner === corner);
+                                const isLockedBottomRight =
+                                  corner === 'bottomRight' && hasOtherThree;
+                                const info = CORNER_LABELS[corner];
+                                return (
+                                  <button
+                                    key={corner}
+                                    type="button"
+                                    onClick={() =>
+                                      handleRemoveCornerSeal(selectedCard.card, corner)
+                                    }
+                                    disabled={!hasSeal || isLockedBottomRight}
+                                    className={`p-2 rounded-lg border text-left transition flex flex-col justify-between ${
+                                      !hasSeal
+                                        ? 'bg-slate-900/70 border-slate-700 text-slate-500'
+                                        : isLockedBottomRight
+                                        ? 'bg-slate-800/90 border-rose-500/40 text-rose-300/70 cursor-not-allowed'
+                                        : 'bg-gradient-to-br from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 border-yellow-200 text-slate-950 shadow'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between">
+                                      <span>
+                                        {!hasSeal
+                                          ? `✅ ${info.short}`
+                                          : isLockedBottomRight
+                                          ? `🔒 ${info.short}`
+                                          : `🔓 ${info.short}`}
+                                      </span>
+                                      <span className="text-[9px] px-1 rounded bg-black/20">
+                                        {!hasSeal
+                                          ? '解除済'
+                                          : isLockedBottomRight
+                                          ? '最後固定'
+                                          : '外す'}
+                                      </span>
+                                    </div>
+                                    <div className="text-[9px] mt-1 opacity-90 leading-tight">
+                                      {info.effect}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                        <button
+                          onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
+                          disabled={
+                            deck.length === 0 ||
+                            (selectedCard.card.underCards?.length || 0) >= 4
+                          }
+                          className="w-full py-2 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg text-xs font-extrabold"
+                        >
+                          🔒 山札から空いている角に封印を1枚乗せる
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-[11px] font-bold text-rose-200 text-center">
+                          🔥 禁断・封印コントロール（コマンド召喚時などに1枚ずつ外します）
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
+                          <button
+                            onClick={() => handleRemoveOneSeal(selectedCard.card)}
+                            disabled={(selectedCard.card.underCards?.length || 0) === 0}
+                            className="py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 rounded-lg"
+                          >
+                            🔓 封印を1枚外す（墓地へ）
+                          </button>
+                          <button
+                            onClick={() => handleAddOneSealFromDeck(selectedCard.card)}
+                            disabled={deck.length === 0}
+                            className="py-2.5 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg"
+                          >
+                            🔒 山札から封印を1枚乗せる
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </>
                 )}
 
@@ -5985,6 +6220,52 @@ const handleAttackDeclare = async (
 
               {selectedCard.zone === 'battleZone' && (
                 <>
+                  {/* 自分のクリーチャーへの封印コントロール */}
+                  {!selectedCard.card.kindanRole && !isD2FieldCard(selectedCard.card) && (
+                    <div className="col-span-2 bg-indigo-950/70 border border-amber-400/60 rounded-xl p-2 space-y-1.5">
+                      <div className="text-[11px] font-extrabold text-amber-300 text-center">
+                        🔒 封印コントロール（何枚でも重ねられます）
+                      </div>
+                      <div
+                        className={`grid ${
+                          (selectedCard.card.underCards?.length || 0) > 0 &&
+                          !selectedCard.card.underCards?.[0]?.faceUp
+                            ? 'grid-cols-2'
+                            : 'grid-cols-1'
+                        } gap-1.5`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = selectedCard.card;
+                            setSelectedCard(null);
+                            setSealAttachModal({
+                              targetCard: target,
+                              isOpponentTarget: false,
+                              sourceZone: deck.length > 0 ? 'deck' : 'hand',
+                              selectedHandCardId: hand[0]?.instanceId || null,
+                            });
+                          }}
+                          disabled={deck.length === 0 && hand.length === 0}
+                          className="py-2 px-2 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold rounded-lg text-[11px] shadow transition"
+                        >
+                          🔒 封印を付ける
+                        </button>
+
+                        {(selectedCard.card.underCards?.length || 0) > 0 &&
+                          !selectedCard.card.underCards?.[0]?.faceUp && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCreatureSeal(selectedCard.card, false)}
+                              className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
+                            >
+                              🔓 封印を1枚外す（墓地へ）
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     onClick={() => openAttackTargeting(selectedCard.card)}
                     className="py-2.5 bg-rose-600 hover:bg-rose-500 rounded col-span-2 text-sm border border-yellow-300/60"
@@ -7330,6 +7611,142 @@ const handleAttackDeclare = async (
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* ================= 任意クリーチャーへの封印追加モーダル（山札／手札選択） ================= */}
+      {sealAttachModal && !isSpectator && (
+        <div
+          className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-3"
+          onClick={() => setSealAttachModal(null)}
+        >
+          <div
+            className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 w-full max-w-md space-y-3 shadow-2xl text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-center space-y-1">
+              <div className="text-sm sm:text-base font-extrabold text-amber-300">
+                🔒 「{sealAttachModal.targetCard.name}」に封印を付ける
+              </div>
+              <div className="text-[11px] text-slate-300">
+                現在の封印：{sealAttachModal.targetCard.underCards?.length || 0}枚（何枚でも重ねられます）
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
+              <button
+                type="button"
+                onClick={() =>
+                  setSealAttachModal((prev) =>
+                    prev ? { ...prev, sourceZone: 'deck' } : null
+                  )
+                }
+                disabled={deck.length === 0}
+                className={`py-2.5 px-2 rounded-xl border transition ${
+                  sealAttachModal.sourceZone === 'deck'
+                    ? 'bg-amber-500 text-slate-950 border-yellow-200 shadow'
+                    : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700 disabled:opacity-40'
+                }`}
+              >
+                📚 山札の上から（残り{deck.length}枚）
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSealAttachModal((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          sourceZone: 'hand',
+                          selectedHandCardId:
+                            prev.selectedHandCardId || hand[0]?.instanceId || null,
+                        }
+                      : null
+                  )
+                }
+                disabled={hand.length === 0}
+                className={`py-2.5 px-2 rounded-xl border transition ${
+                  sealAttachModal.sourceZone === 'hand'
+                    ? 'bg-amber-500 text-slate-950 border-yellow-200 shadow'
+                    : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700 disabled:opacity-40'
+                }`}
+              >
+                ✋ 手札から選んで封印（{hand.length}枚）
+              </button>
+            </div>
+
+            {sealAttachModal.sourceZone === 'hand' && (
+              <div className="bg-slate-950/80 border border-slate-700 rounded-xl p-2 max-h-48 overflow-y-auto">
+                <div className="text-[11px] font-bold text-slate-300 mb-1.5">
+                  封印として裏向きで重ねる手札を1枚選択：
+                </div>
+                {hand.length === 0 ? (
+                  <div className="text-xs text-slate-500 text-center py-3">
+                    手札がありません
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {hand.map((hCard) => {
+                      const isPicked = sealAttachModal.selectedHandCardId === hCard.instanceId;
+                      return (
+                        <button
+                          key={hCard.instanceId}
+                          type="button"
+                          onClick={() =>
+                            setSealAttachModal((prev) =>
+                              prev ? { ...prev, selectedHandCardId: hCard.instanceId } : null
+                            )
+                          }
+                          className={`p-1.5 rounded-lg border text-left transition flex flex-col items-center gap-1 ${
+                            isPicked
+                              ? 'bg-amber-500/25 border-amber-400 ring-2 ring-amber-400'
+                              : 'bg-slate-800/80 border-slate-700 hover:border-slate-500'
+                          }`}
+                        >
+                          {hCard.imageUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={hCard.imageUrl}
+                              alt={hCard.name}
+                              className="w-10 h-14 object-cover rounded"
+                            />
+                          ) : (
+                            <div className="w-10 h-14 bg-slate-700 rounded flex items-center justify-center text-[8px] text-center p-0.5">
+                              {hCard.name}
+                            </div>
+                          )}
+                          <span className="text-[9px] font-bold line-clamp-1 w-full text-center">
+                            {hCard.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSealAttachModal(null)}
+                className="py-2.5 bg-slate-700 hover:bg-slate-600 text-white font-bold rounded-xl text-xs"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmAttachSeal}
+                disabled={
+                  sealAttachModal.sourceZone === 'deck'
+                    ? deck.length === 0
+                    : !sealAttachModal.selectedHandCardId
+                }
+                className="py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold rounded-xl text-xs shadow-lg"
+              >
+                🔒 裏向きで封印する
+              </button>
+            </div>
           </div>
         </div>
       )}
