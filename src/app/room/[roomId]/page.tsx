@@ -1,5 +1,7 @@
 'use client';
 
+import './mobile-room.css';
+
 import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
@@ -6935,6 +6937,44 @@ const handleAttackDeclare = async (
                       >
                         📥 下敷きにカードを格納する（5ゾーンから表向き）
                       </button>
+                      {(() => {
+                        const d2Seals = (selectedCard.card.underCards || []).filter(
+                          (u) => !u.faceUp
+                        );
+                        return (
+                          <>
+                            {d2Seals.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetD2 = selectedCard.card;
+                                  setSelectedCard(null);
+                                  handleRemoveOneSeal(targetD2);
+                                }}
+                                className="py-2 rounded col-span-2 font-extrabold border border-amber-300 bg-amber-600 hover:bg-amber-500 text-slate-950 shadow transition"
+                              >
+                                🔓 封印を1つ外す（残り{d2Seals.length}枚）
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetD2 = selectedCard.card;
+                                setSelectedCard(null);
+                                setSealAttachModal({
+                                  targetCard: targetD2,
+                                  isOpponentTarget: false,
+                                  sourceZone: 'deck',
+                                  selectedHandCardId: '',
+                                });
+                              }}
+                              className="py-2 rounded col-span-2 font-extrabold border border-purple-300/80 bg-purple-700 hover:bg-purple-600 text-white shadow transition"
+                            >
+                              🔒 封印を付ける（山札上 / 手札）
+                            </button>
+                          </>
+                        );
+                      })()}
                     </>
                   )}
                   <button

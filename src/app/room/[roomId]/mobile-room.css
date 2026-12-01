@@ -1,0 +1,95 @@
+/* src/app/room/[roomId]/mobile-room.css */
+/* スマホ画面（640px未満）のときだけPC盤面をそのままミニチュア縮小する専用CSS */
+
+@media (max-width: 639px) {
+  /* 盤面全体の外側余白と段間の隙間を半分に圧縮 */
+  .dm-room-container .max-w-7xl {
+    padding: 4px !important;
+  }
+  .dm-room-container .space-y-3 > :not([hidden]) ~ :not([hidden]),
+  .dm-room-container .space-y-4 > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 6px !important;
+  }
+  .dm-room-container .space-y-2 > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 4px !important;
+  }
+
+  /* 各ゾーン枠（バトルゾーン・シールド・マナ・手札）のパディングを縮小 */
+  .dm-room-container .rounded-xl {
+    padding: 6px !important;
+    border-radius: 8px !important;
+  }
+  .dm-room-container .rounded-lg {
+    padding: 4px !important;
+  }
+
+  /* 上部ヘッダーバーをスリム化 */
+  .dm-room-container header {
+    padding: 4px 6px !important;
+    gap: 4px !important;
+  }
+  .dm-room-container header button,
+  .dm-room-container header select,
+  .dm-room-container header span {
+    font-size: 10px !important;
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
+  }
+
+  /* 縦向きカード（手札・バトルゾーン・シールドS1〜S5・墓地）を約60%縮小 */
+  .dm-room-container .w-16.h-22,
+  .dm-room-container .w-16.h-24,
+  .dm-room-container .w-20.h-28 {
+    width: 44px !important;
+    height: 62px !important;
+  }
+
+  /* コンパクトカード（マナゾーン通常時など）を縮小 */
+  .dm-room-container .w-12.h-16,
+  .dm-room-container .w-14.h-20 {
+    width: 36px !important;
+    height: 50px !important;
+  }
+
+  /* タップ状態（横向きカード）を縮小 */
+  .dm-room-container .w-22.h-16,
+  .dm-room-container .w-24.h-16,
+  .dm-room-container .w-28.h-20 {
+    width: 62px !important;
+    height: 44px !important;
+  }
+  .dm-room-container .w-16.h-12,
+  .dm-room-container .w-20.h-14 {
+    width: 50px !important;
+    height: 36px !important;
+  }
+
+  /* 禁断・ドルマゲドンX枠（横長サイズ）を縮小 */
+  .dm-room-container .w-28.h-22,
+  .dm-room-container .w-36.h-28 {
+    width: 76px !important;
+    height: 60px !important;
+  }
+
+  /* カード内の文字・バッジ（「S1 裏盾」「最新」「封印」「⚡ST」など）を縮小 */
+  .dm-room-container .text-xs {
+    font-size: 10px !important;
+    line-height: 1.2 !important;
+  }
+  .dm-room-container .text-\[11px\],
+  .dm-room-container .text-\[10px\] {
+    font-size: 8px !important;
+    line-height: 1.1 !important;
+  }
+  .dm-room-container .text-\[9px\] {
+    font-size: 7px !important;
+    padding: 0 2px !important;
+  }
+
+  /* ゾーン内の最低高さをスマホサイズに合わせて圧縮 */
+  .dm-room-container .min-h-24,
+  .dm-room-container .min-h-28,
+  .dm-room-container .min-h-32 {
+    min-height: 68px !important;
+  }
+}
