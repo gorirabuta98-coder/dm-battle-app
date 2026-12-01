@@ -1580,6 +1580,17 @@ function BattleRoomContent() {
     setKindanReleaseSealModal(null);
   };
 
+  // クリーチャーの underCards から「封印（裏向き）」と「進化元（表向き）」を分離
+  const getCreatureSeals = (card: BattleCardInstance): BattleCardInstance[] => {
+    if (card.kindanRole) return (card.underCards || []) as BattleCardInstance[];
+    return ((card.underCards || []) as BattleCardInstance[]).filter((u) => u.faceUp === false);
+  };
+
+  const getEvolutionMaterials = (card: BattleCardInstance): BattleCardInstance[] => {
+    if (card.kindanRole) return [];
+    return ((card.underCards || []) as BattleCardInstance[]).filter((u) => u.faceUp !== false);
+  };
+
   // 通常クリーチャーに付いている封印を1枚外して持ち主の墓地へ送る（自分・相手両対応）
   const handleRemoveCreatureSeal = async (
     targetCard: BattleCardInstance,
@@ -1590,14 +1601,15 @@ function BattleRoomContent() {
     const targetOwnerId = isOpponentTarget ? topPlayerId : myPlayerId;
     if (!targetOwnerId) return;
 
-    const seals = (targetCard.underCards || []) as BattleCardInstance[];
+    const allUnder = (targetCard.underCards || []) as BattleCardInstance[];
+    const seals = allUnder.filter((u) => u.faceUp === false);
     if (seals.length === 0) return;
 
     const targetSeal = specificSealId
       ? seals.find((s) => s.instanceId === specificSealId) || seals[seals.length - 1]
       : seals[seals.length - 1];
 
-    const remainingSeals = seals.filter((s) => s.instanceId !== targetSeal.instanceId);
+    const remainingUnder = allUnder.filter((u) => u.instanceId !== targetSeal.instanceId);
     const removedSeal: BattleCardInstance = {
       ...targetSeal,
       faceUp: true,
@@ -1609,7 +1621,7 @@ function BattleRoomContent() {
 
     const updatedTarget: BattleCardInstance = {
       ...targetCard,
-      underCards: remainingSeals,
+      underCards: remainingUnder,
     };
 
     await applyRoomUpdate(
@@ -3566,8 +3578,14 @@ const handleAttackDeclare = async (
     const canClick = isControllable || showFace;
     const isKindan = !!card.kindanRole;
     const isKindanReleased = isKindan && !!card.kindanAwakened;
-    const hasCreatureSeal =
-      !isKindan && zone === 'battleZone' && underCount > 0 && !card.underCards?.[0]?.faceUp;
+    const creatureSeals = !isKindan && zone === 'battleZone' ? getCreatureSeals(card) : [];
+    const evoMaterials =
+      !isKindan && zone === 'battleZone'
+        ? getEvolutionMaterials(card)
+        : (card.underCards as BattleCardInstance[] | undefined) || [];
+    const sealCount = isKindan ? underCount : creatureSeals.length;
+    const evoCount = evoMaterials.length;
+    const hasCreatureSeal = !isKindan && zone === 'battleZone' && sealCount > 0;
     const disp = getEffectiveCardDisplay(card);
     const isD2 = zone === 'battleZone' && isD2FieldCard(card);
     const isSdHorizontal =
@@ -3666,28 +3684,34 @@ const handleAttackDeclare = async (
           isGlowingTarget
             ? 'ring-4 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.95)] scale-105 z-10 animate-pulse rounded-md'
             : ''
-        } ${underCount > 0 || equippedWeapons.length > 0 ? 'mt-2 ml-1.5' : ''} ${
-          equippedWeapons.length > 0 ? 'mr-3' : ''
-        }`}
+        } ${
+          evoCount > 0 || (isKindan && !isKindanReleased && underCount > 0) || equippedWeapons.length > 0
+            ? 'mt-2 ml-1.5'
+            : ''
+        } ${equippedWeapons.length > 0 ? (card.tapped ? 'mr-5 my-3' : 'mr-4') : ''}`}
       >
-        {/* 装備中の超次元ウェポンを右斜め後ろに重ねて表示 */}
+        {/* 装備中の超次元ウェポンを背後にずらして表示（タップ時も隠れないよう大きく突き出す） */}
         {equippedWeapons.map((w, wIdx) => {
           const wDisp = getEffectiveCardDisplay(w);
+          const offsetTop = card.tapped ? -8 - wIdx * 6 : -5 - wIdx * 5;
+          const offsetRight = card.tapped ? -16 - wIdx * 8 : -12 - wIdx * 7;
           return (
             <div
               key={w.instanceId}
               style={{
-                top: `${-4 - wIdx * 4}px`,
-                right: `${-10 - wIdx * 6}px`,
+                top: `${offsetTop}px`,
+                right: `${offsetRight}px`,
               }}
-              className="absolute w-12 h-16 sm:w-14 sm:h-20 rounded-md overflow-hidden border-2 border-cyan-300 bg-slate-900 shadow-lg pointer-events-none z-0"
+              className={`absolute w-12 h-16 sm:w-14 sm:h-20 rounded-md overflow-hidden border-2 border-cyan-300 bg-slate-900 shadow-[0_0_10px_rgba(34,211,238,0.65)] pointer-events-none z-0 transition-all ${
+                card.tapped ? 'ring-1 ring-cyan-200/80' : ''
+              }`}
             >
               {wDisp.imageUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={wDisp.imageUrl}
                   alt={wDisp.name}
-                  className="w-full h-full object-cover opacity-90"
+                  className="w-full h-full object-cover opacity-95"
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-[8px] font-bold text-cyan-200 p-0.5 text-center">
@@ -3704,7 +3728,7 @@ const handleAttackDeclare = async (
           </span>
         )}
 
-        {underCount > 0 && !isKindanReleased && !hasCreatureSeal && (
+        {(evoCount > 0 || (isKindan && !isKindanReleased && underCount > 0)) && (
           <div
             className={`absolute -top-2 -left-1.5 w-full h-full rounded-md border shadow-sm pointer-events-none ${
               isKindan
@@ -3718,7 +3742,7 @@ const handleAttackDeclare = async (
           className={`relative rounded-md shadow-md overflow-hidden flex flex-col justify-between ${
             isKindan
               ? isKindanReleased
-                ? `w-14 h-20 sm:w-16 sm:h-24 bg-slate-800 border border-slate-400 text-white`
+                ? `w-14 h-20 sm:w-16 sm:h-24 bg-slate-900 border border-amber-400/80 text-white`
                 : `w-16 h-22 sm:w-20 sm:h-26 border-2 bg-gradient-to-br from-slate-900 via-rose-950 to-purple-950 border-rose-500 text-white`
               : showFace
               ? `w-14 h-20 sm:w-16 sm:h-24 bg-slate-800 ${
@@ -3784,9 +3808,9 @@ const handleAttackDeclare = async (
                     ⚡ST
                   </span>
                 )}
-                {underCount > 0 && !hasCreatureSeal && (
-                  <span className="absolute bottom-0.5 left-0.5 bg-purple-600 text-white text-[8px] font-extrabold px-1 rounded shadow">
-                    進化+{underCount}
+                {evoCount > 0 && (
+                  <span className="absolute bottom-0.5 left-0.5 bg-purple-600 text-white text-[8px] font-extrabold px-1 rounded shadow z-10">
+                    進化+{evoCount}
                   </span>
                 )}
                 {isIgnored && (
@@ -3795,7 +3819,7 @@ const handleAttackDeclare = async (
                   </span>
                 )}
                 {equippedWeapons.length > 0 && (
-                  <span className="absolute top-0.5 left-0.5 bg-cyan-500 text-slate-950 border border-white text-[8px] font-extrabold px-1 rounded shadow">
+                  <span className="absolute top-0.5 left-0.5 bg-cyan-500 text-slate-950 border border-white text-[8px] font-extrabold px-1 rounded shadow z-10">
                     ⚔️装備{equippedWeapons.length}
                   </span>
                 )}
@@ -3805,6 +3829,11 @@ const handleAttackDeclare = async (
                 <div className="text-[9px] font-bold leading-tight line-clamp-3 text-center">
                   {card.name}
                 </div>
+                {evoCount > 0 && (
+                  <span className="mt-0.5 bg-purple-600 text-white text-[8px] font-extrabold px-1 rounded shadow">
+                    進化+{evoCount}
+                  </span>
+                )}
                 {isIgnored && (
                   <span className="mt-1 bg-slate-950 text-slate-300 text-[8px] px-1 rounded">
                     🌑無視
@@ -3817,7 +3846,7 @@ const handleAttackDeclare = async (
           )}
         </div>
 
-        {/* クリーチャーの上にシールドの見た目で「封印」カードを重ねて表示 */}
+        {/* クリーチャーの上にシールドの見た目で「封印」カードを重ねて表示（進化元と共存可能） */}
         {hasCreatureSeal && (
           <div
             style={{
@@ -3827,9 +3856,9 @@ const handleAttackDeclare = async (
             className="absolute w-11 h-14 sm:w-12 sm:h-16 rounded-md bg-indigo-950/95 border-2 border-amber-400 text-amber-300 flex flex-col items-center justify-center shadow-[0_0_12px_rgba(251,191,36,0.85)] z-20 pointer-events-none"
           >
             <span className="text-[10px] sm:text-xs font-black tracking-tighter">封印</span>
-            {underCount > 1 && (
+            {sealCount > 1 && (
               <span className="mt-0.5 px-1 bg-rose-600 text-white rounded text-[8px] font-extrabold">
-                ×{underCount}
+                ×{sealCount}
               </span>
             )}
           </div>
@@ -5600,43 +5629,105 @@ const handleAttackDeclare = async (
               </div>
             )}
 
-           {(inspectCard.card.underCards?.length || 0) > 0 &&
-              !(inspectCard.card.kindanRole && inspectCard.card.kindanAwakened) && (
-                <div className="w-full bg-slate-800/80 p-2 rounded-lg text-xs">
-                  {(() => {
-                    const isSealedCreature =
-                      !inspectCard.card.kindanRole &&
-                      inspectCard.sourceZone === 'battleZone' &&
-                      !inspectCard.card.underCards?.[0]?.faceUp;
-                    return (
-                      <>
-                        <div className="text-purple-300 font-bold mb-1">
-                          {inspectCard.card.kindanRole
-                            ? `封印枚数：残り ${inspectCard.card.underCards?.length} 枚（裏向き）`
-                            : isSealedCreature
-                            ? `🔒 封印カード（${inspectCard.card.underCards?.length}枚・裏向き）：`
-                            : `進化元 (${inspectCard.card.underCards?.length}枚)：`}
-                        </div>
-                        {!inspectCard.card.kindanRole && !isSealedCreature && (
-                          <div className="flex flex-wrap gap-1">
-                            {inspectCard.card.underCards?.map((u) => (
-                              <button
-                                key={u.instanceId}
-                                onClick={() =>
-                                  setInspectCard({ card: u, ownerName: inspectCard.ownerName })
-                                }
-                                className="px-2 py-0.5 bg-purple-900 border border-purple-400 rounded text-[11px]"
-                              >
-                                {u.name}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
+            {(() => {
+              const isKindanCard = !!inspectCard.card.kindanRole;
+              const isKindanAwakened = isKindanCard && !!inspectCard.card.kindanAwakened;
+              const seals =
+                inspectCard.sourceZone === 'battleZone' || isKindanCard
+                  ? getCreatureSeals(inspectCard.card)
+                  : [];
+              const evoMats = isKindanCard
+                ? []
+                : inspectCard.sourceZone === 'battleZone'
+                ? getEvolutionMaterials(inspectCard.card)
+                : ((inspectCard.card.underCards || []) as BattleCardInstance[]);
+
+              return (
+                <>
+                  {seals.length > 0 && !isKindanAwakened && (
+                    <div className="w-full bg-indigo-950/70 border border-amber-400/50 p-2 rounded-lg text-xs">
+                      <div className="text-amber-300 font-bold">
+                        {isKindanCard
+                          ? `封印枚数：残り ${seals.length} 枚（裏向き）`
+                          : `🔒 封印カード（${seals.length}枚・裏向き）`}
+                      </div>
+                    </div>
+                  )}
+
+                  {evoMats.length > 0 && (
+                    <div className="w-full bg-slate-800/80 p-2 rounded-lg text-xs">
+                      <div className="text-purple-300 font-bold mb-1">
+                        進化元 ({evoMats.length}枚)：
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {evoMats.map((u) => (
+                          <button
+                            key={u.instanceId}
+                            onClick={() =>
+                              setInspectCard({ card: u, ownerName: inspectCard.ownerName })
+                            }
+                            className="px-2 py-0.5 bg-purple-900 border border-purple-400 rounded text-[11px]"
+                          >
+                            {u.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 装備中の超次元ウェポン一覧（自分・相手両方対応・タップで拡大確認） */}
+                  {(inspectCard.card.equippedWeapons?.length || 0) > 0 && (
+                    <div className="w-full bg-cyan-950/70 border border-cyan-400/60 p-2.5 rounded-xl text-xs space-y-2">
+                      <div className="text-cyan-300 font-extrabold flex items-center justify-between">
+                        <span>
+                          ⚔️ 装備中の超次元ウェポン ({inspectCard.card.equippedWeapons?.length}枚)
+                        </span>
+                        <span className="text-[10px] text-cyan-200/80 font-normal">
+                          タップで拡大
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(inspectCard.card.equippedWeapons as BattleCardInstance[]).map((w) => {
+                          const wDisp = getEffectiveCardDisplay(w);
+                          return (
+                            <button
+                              key={w.instanceId}
+                              type="button"
+                              onClick={() =>
+                                setInspectCard({
+                                  card: { ...w, name: wDisp.name, imageUrl: wDisp.imageUrl },
+                                  ownerName: inspectCard.ownerName,
+                                })
+                              }
+                              className="flex items-center gap-2 p-1.5 bg-slate-900/90 hover:bg-cyan-900/60 border border-cyan-400/70 rounded-lg text-left transition active:scale-95 shadow"
+                            >
+                              {wDisp.imageUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={wDisp.imageUrl}
+                                  alt={wDisp.name}
+                                  className="w-9 h-12 object-cover rounded border border-cyan-300/60 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-9 h-12 bg-slate-800 rounded flex items-center justify-center text-[8px] text-cyan-200 p-0.5 text-center shrink-0">
+                                  {wDisp.name}
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] font-extrabold text-white line-clamp-2 leading-tight">
+                                  {wDisp.name}
+                                </div>
+                                <div className="text-[9px] text-cyan-300 mt-0.5">🔍 拡大確認</div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             {!isSpectator &&
               inspectCard.isOpponentCard &&
@@ -5650,8 +5741,7 @@ const handleAttackDeclare = async (
                       </div>
                       <div
                         className={`grid ${
-                          (inspectCard.card.underCards?.length || 0) > 0 &&
-                          !inspectCard.card.underCards?.[0]?.faceUp
+                          getCreatureSeals(inspectCard.card).length > 0
                             ? 'grid-cols-2'
                             : 'grid-cols-1'
                         } gap-1.5`}
@@ -5674,16 +5764,15 @@ const handleAttackDeclare = async (
                           🔒 封印を付ける
                         </button>
 
-                        {(inspectCard.card.underCards?.length || 0) > 0 &&
-                          !inspectCard.card.underCards?.[0]?.faceUp && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveCreatureSeal(inspectCard.card, true)}
-                              className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
-                            >
-                              🔓 封印を1枚外す（墓地へ）
-                            </button>
-                          )}
+                        {getCreatureSeals(inspectCard.card).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCreatureSeal(inspectCard.card, true)}
+                            className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
+                          >
+                            🔓 封印を1枚外す（墓地へ）
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -5926,7 +6015,7 @@ const handleAttackDeclare = async (
                   対象：{selectedCard.card.shieldOverlaySlot || `S${selectedCard.shieldSlotIndex + 1}`}
                 </div>
               )}
-              {selectedCard.card.kindanRole && (
+              {selectedCard.card.kindanRole && !selectedCard.card.kindanAwakened && (
                 <div className="inline-block px-3 py-1 rounded-full bg-rose-950 border border-rose-500 text-xs font-extrabold text-amber-300">
                   現在の封印：{selectedCard.card.underCards?.length || 0} 枚
                 </div>
@@ -6228,8 +6317,7 @@ const handleAttackDeclare = async (
                       </div>
                       <div
                         className={`grid ${
-                          (selectedCard.card.underCards?.length || 0) > 0 &&
-                          !selectedCard.card.underCards?.[0]?.faceUp
+                          getCreatureSeals(selectedCard.card).length > 0
                             ? 'grid-cols-2'
                             : 'grid-cols-1'
                         } gap-1.5`}
@@ -6252,16 +6340,15 @@ const handleAttackDeclare = async (
                           🔒 封印を付ける
                         </button>
 
-                        {(selectedCard.card.underCards?.length || 0) > 0 &&
-                          !selectedCard.card.underCards?.[0]?.faceUp && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveCreatureSeal(selectedCard.card, false)}
-                              className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
-                            >
-                              🔓 封印を1枚外す（墓地へ）
-                            </button>
-                          )}
+                        {getCreatureSeals(selectedCard.card).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCreatureSeal(selectedCard.card, false)}
+                            className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
+                          >
+                            🔓 封印を1枚外す（墓地へ）
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -6385,7 +6472,15 @@ const handleAttackDeclare = async (
                           key={w.instanceId}
                           className="bg-cyan-950/50 border border-cyan-500/50 p-2 rounded-xl space-y-1.5"
                         >
-                          <div className="flex items-center gap-2">
+                          <div
+                            onClick={() =>
+                              setInspectCard({
+                                card: { ...w, name: wDisp.name, imageUrl: wDisp.imageUrl },
+                                ownerName: me?.name || '自分',
+                              })
+                            }
+                            className="flex items-center gap-2 cursor-pointer hover:bg-cyan-900/40 p-1 rounded-lg transition"
+                          >
                             {wDisp.imageUrl && (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
@@ -6403,16 +6498,13 @@ const handleAttackDeclare = async (
                                   龍解後：{w.backName}
                                 </div>
                               )}
+                              <div className="text-[9px] text-cyan-300 mt-0.5">
+                                タップで拡大確認
+                              </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setInspectCard({ card: w, ownerName: me?.name || '自分' })
-                              }
-                              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[10px] font-bold shrink-0"
-                            >
-                              🔍 確認
-                            </button>
+                            <span className="px-2 py-1 bg-slate-800 rounded text-[10px] font-bold shrink-0">
+                              🔍 拡大
+                            </span>
                           </div>
 
                           <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold">
@@ -6461,13 +6553,13 @@ const handleAttackDeclare = async (
 
             {selectedCard.zone === 'battleZone' &&
               !selectedCard.card.kindanRole &&
-              (selectedCard.card.underCards?.length || 0) > 0 && (
+              getEvolutionMaterials(selectedCard.card).length > 0 && (
                 <div className="pt-2 border-t border-purple-500/40 space-y-1.5">
                   <div className="text-[11px] font-bold text-purple-300">
-                    下に重なっている進化元 ({selectedCard.card.underCards?.length}枚)
+                    下に重なっている進化元 ({getEvolutionMaterials(selectedCard.card).length}枚)
                   </div>
                   <div className="space-y-1">
-                    {selectedCard.card.underCards?.map((u) => (
+                    {getEvolutionMaterials(selectedCard.card).map((u) => (
                       <div
                         key={u.instanceId}
                         className="flex items-center justify-between bg-slate-800 p-1.5 rounded text-xs"
@@ -7629,7 +7721,7 @@ const handleAttackDeclare = async (
                 🔒 「{sealAttachModal.targetCard.name}」に封印を付ける
               </div>
               <div className="text-[11px] text-slate-300">
-                現在の封印：{sealAttachModal.targetCard.underCards?.length || 0}枚（何枚でも重ねられます）
+                現在の封印：{getCreatureSeals(sealAttachModal.targetCard).length}枚（何枚でも重ねられます）
               </div>
             </div>
 
