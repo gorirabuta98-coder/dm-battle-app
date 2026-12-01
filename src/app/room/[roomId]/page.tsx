@@ -6357,40 +6357,26 @@ function BattleRoomContent() {
                       });
                       setSelectedCard(null);
                     }}
-                    className="py-2 bg-fuchsia-700 hover:bg-fuchsia-600 rounded"
+                    className="py-2 bg-fuchsia-600 hover:bg-fuchsia-500 rounded"
                   >
                     🔄 革命チェンジ
                   </button>
                   <button
-                    onClick={() => moveCard(selectedCard.card, 'hand', 'graveyard')}
-                    className="py-2 bg-rose-700 hover:bg-rose-600 rounded"
+                    onClick={async () => {
+                      const c = selectedCard.card;
+                      await moveCard(c, 'hand', 'graveyard', true, undefined, {
+                        type: 'ability',
+                        playerName: me?.name || '自分',
+                        card: c,
+                        subText: '呪文を詠唱！',
+                      });
+                      if (soundEnabledRef.current) {
+                        playGameSound('spell');
+                      }
+                    }}
+                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded col-span-2"
                   >
-                    墓地に置く
-                  </button>
-                  <button
-                    onClick={() => moveCard(selectedCard.card, 'hand', 'shields')}
-                    className="py-2 bg-amber-700 hover:bg-amber-600 rounded"
-                  >
-                    シールドに置く
-                  </button>
-                  <button
-                    onClick={() => moveCard(selectedCard.card, 'hand', 'deckTop')}
-                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded"
-                  >
-                    山札の上に置く
-                  </button>
-                  <button
-                    onClick={() => moveCard(selectedCard.card, 'hand', 'deckBottom')}
-                    className="py-2 bg-indigo-800 hover:bg-indigo-700 rounded"
-                  >
-                    山札の下に置く
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSendToSuperDimension(selectedCard.card, 'hand')}
-                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded col-span-2"
-                  >
-                    🌌 超次元ゾーンへ送る
+                    ✨ 呪文を唱える（提示→墓地）
                   </button>
                 </>
               )}
