@@ -18,6 +18,8 @@ type KindanImageKey =
 interface WaitingRoomInfo {
   roomId: string;
   hostName: string;
+  guestName?: string;
+  playerCount: number;
   createdAt: number;
 }
 
@@ -219,19 +221,26 @@ export default function HomePage() {
         if (!state || state.status === 'finished') continue;
         const playersMap = state.players || {};
         const pIds = Object.keys(playersMap);
-        if (pIds.length !== 1) continue;
+        if (pIds.length === 0) continue;
+
+        // 全員退出済みの部屋だけ除外し、募集中(1人)も対戦中(2人)も残す
+        const activeIds = pIds.filter((id) => !state.leftPlayers?.[id]);
+        if (activeIds.length === 0) continue;
+
         const hostId = pIds[0];
-        if (state.leftPlayers?.[hostId]) continue;
+        const guestId = pIds[1];
 
         list.push({
           roomId: state.roomId || row.room_id,
-          hostName: playersMap[hostId]?.name || 'プレイヤー',
+          hostName: playersMap[hostId]?.name || 'プレイヤー1',
+          guestName: guestId ? playersMap[guestId]?.name : undefined,
+          playerCount: pIds.length,
           createdAt: state.createdAt || new Date(row.updated_at).getTime(),
         });
       }
       setWaitingRooms(list);
     } catch (err) {
-      console.error('待機中ルームの取得に失敗:', err);
+      console.error('開催中ルームの取得に失敗:', err);
     }
   }, []);
 
@@ -261,6 +270,17 @@ export default function HomePage() {
   useEffect(() => {
     const savedName = localStorage.getItem('dm_player_name') || '';
     if (savedName) setPlayerName(savedName);
+
+    // 招待URL (?room=XXX) で開かれた場合は自動でルームIDをセット
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const queryRoom = urlParams.get('room');
+      if (queryRoom) {
+        setJoinRoomId(queryRoom.replace(/[^0-9]/g, '').slice(0, 3));
+      }
+    } catch {
+      // ignore
+    }
 
     try {
       const savedKindanImgs = localStorage.getItem('dm_kindan_images');
@@ -305,7 +325,7 @@ export default function HomePage() {
                 playerId: savedPlayerId,
                 playerName: r.players[savedPlayerId].name || savedName,
               });
-              setJoinRoomId(savedRoomId);
+              setJoinRoomId((prev) => prev || savedRoomId);
               return;
             }
           }
@@ -340,7 +360,13 @@ export default function HomePage() {
       )
       .subscribe();
 
+    // Realtimeが途切れても一覧が消えないように4秒ごとに自動同期
+    const pollTimer = setInterval(() => {
+      loadWaitingRooms();
+    }, 4000);
+
     return () => {
+      clearInterval(pollTimer);
       supabase.removeChannel(channel);
     };
   }, [loadDecks, loadKindanImages, loadWaitingRooms]);
@@ -634,36 +660,78 @@ export default function HomePage() {
           </p>
         </div>
 
-        {/* リアルタイム待機中ルーム掲示板 */}
+        {/* リアルタイム開催中・待機中ルーム掲示板 */}
         {waitingRooms.length > 0 && (
           <div className="p-3 bg-sky-950/90 border-2 border-sky-400 rounded-xl space-y-2 shadow-lg">
-            <div className="text-xs font-extrabold text-sky-300 flex items-center gap-1.5">
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-              <span>対戦相手を募集中（待機中ルーム）</span>
+            <div className="text-xs font-extrabold text-sky-300 flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                <span>開催中・待機中の部屋一覧（{waitingRooms.length}部屋）</span>
+              </div>
+              <button
+                type="button"
+                onClick={loadWaitingRooms}
+                className="text-[10px] px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-sky-200 border border-sky-500/40"
+              >
+                🔄 更新
+              </button>
             </div>
             <div className="space-y-1.5">
-              {waitingRooms.map((wr) => (
-                <div
-                  key={wr.roomId}
-                  className="bg-slate-900/90 border border-sky-500/50 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
-                >
-                  <div className="text-xs sm:text-sm font-bold text-white truncate">
-                    <span className="text-amber-300 font-extrabold">{wr.hostName}</span>{' '}
-                    が部屋を作って待機中（番号：
-                    <span className="font-mono font-black text-emerald-300 text-base">
-                      {wr.roomId}
-                    </span>
-                    ）
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setJoinRoomId(wr.roomId)}
-                    className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded text-[11px] font-extrabold shrink-0 transition"
+              {waitingRooms.map((wr) => {
+                const isPlaying = wr.playerCount >= 2;
+                return (
+                  <div
+                    key={wr.roomId}
+                    className={`bg-slate-900/90 border rounded-lg px-3 py-2 flex items-center justify-between gap-2 ${
+                      isPlaying ? 'border-indigo-500/60' : 'border-sky-500/50'
+                    }`}
                   >
-                    番号をセット
-                  </button>
-                </div>
-              ))}
+                    <div className="text-xs sm:text-sm font-bold text-white min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded font-extrabold ${
+                            isPlaying
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-emerald-500 text-slate-950'
+                          }`}
+                        >
+                          {isPlaying ? '⚔️ 対戦中' : '🟢 募集中'}
+                        </span>
+                        <span className="font-mono font-black text-amber-300 text-base">
+                          ID: {wr.roomId}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-200 truncate mt-0.5">
+                        {isPlaying
+                          ? `${wr.hostName} vs ${wr.guestName || 'プレイヤー2'}`
+                          : `${wr.hostName} が待機中`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setJoinRoomId(wr.roomId)}
+                        className="px-2.5 py-1.5 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded text-[11px] font-extrabold transition"
+                      >
+                        番号セット
+                      </button>
+                      {isPlaying && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const specId = 'spectator_' + Math.random().toString(36).substring(2, 8);
+                            localStorage.setItem('dm_player_id', specId);
+                            router.push(`/room/${wr.roomId}?spectate=1`);
+                          }}
+                          className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[11px] font-extrabold transition"
+                        >
+                          👁️ 観戦
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
