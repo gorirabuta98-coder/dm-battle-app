@@ -1241,6 +1241,37 @@ function BattleRoomContent() {
     );
   };
 
+  const pushUndoSnapshot = (targetMe?: PlayerState, targetOpp?: PlayerState) => {
+    const m = targetMe || me;
+    const o = targetOpp || opponent;
+    if (!m) return;
+    const snapshot = JSON.stringify({
+      myPlayerId,
+      me: {
+        deck: m.deck || [],
+        hand: m.hand || [],
+        mana: m.mana || [],
+        shields: m.shields || [],
+        battleZone: m.battleZone || [],
+        graveyard: m.graveyard || [],
+        superDimension: m.superDimension || [],
+      },
+      oppPlayerId: topPlayerId || null,
+      opp: o
+        ? {
+            deck: o.deck || [],
+            hand: o.hand || [],
+            mana: o.mana || [],
+            shields: o.shields || [],
+            battleZone: o.battleZone || [],
+            graveyard: o.graveyard || [],
+            superDimension: o.superDimension || [],
+          }
+        : null,
+    });
+    setUndoStack((prev) => [...prev.slice(-19), snapshot]);
+  };
+
   const updateMyState = async (
     newState: Partial<PlayerState>,
     recordUndo = true,
@@ -1250,16 +1281,9 @@ function BattleRoomContent() {
     if (!me || isSpectator || !myPlayerId) return;
 
     if (recordUndo) {
-      const snapshot = JSON.stringify({
-        deck: me.deck || [],
-        hand: me.hand || [],
-        mana: me.mana || [],
-        shields: me.shields || [],
-        battleZone: me.battleZone || [],
-        graveyard: me.graveyard || [],
-      });
-      setUndoStack((prev) => [...prev.slice(-19), snapshot]);
+      pushUndoSnapshot();
     }
+
 
     await applyRoomUpdate(
       (cur) => {
@@ -2332,44 +2356,52 @@ function BattleRoomContent() {
   };
 
   const handleUndo = async () => {
-    if (isSpectator || undoStack.length === 0 || !me || !myPlayerId) return;
-    const lastSnapshotStr = undoStack[undoStack.length - 1];
-    const restored = JSON.parse(lastSnapshotStr);
-    setUndoStack((prev) => prev.slice(0, -1));
-    setPeekState(null);
-    setSelectedCard(null);
-    setSelectedGraveCard(null);
-    setBrokenShieldCard(null);
-    setEvolutionBuilder(null);
-    setD2UnderlayBuilder(null);
-    setInspectedShieldSlot(null);
-    setSelectedShieldIds([]);
-    setShieldCheckQueue([]);
-    cancelAttackTargeting();
-    await applyRoomUpdate(
-      (cur) => {
-        const curPlayers = cur.players || {};
-        const curMe = curPlayers[myPlayerId] || me;
-        return {
-          ...cur,
-          inspectingText: null,
-          publicReveal: null,
-          publicHandReveal: null,
-          pendingDirectAttack: null,
-          attackTarget: null,
-          players: {
-            ...curPlayers,
-            [myPlayerId]: {
-              ...curMe,
-              ...restored,
-            },
-          },
+  if (isSpectator || undoStack.length === 0 || !me || !myPlayerId) return;
+  const lastSnapshotStr = undoStack[undoStack.length - 1];
+  const restored = JSON.parse(lastSnapshotStr);
+  setUndoStack((prev) => prev.slice(0, -1));
+  setPeekState(null);
+  setSelectedCard(null);
+  setSelectedGraveCard(null);
+  setBrokenShieldCard(null);
+  setEvolutionBuilder(null);
+  setD2UnderlayBuilder(null);
+  setInspectedShieldSlot(null);
+  setSelectedShieldIds([]);
+  setShieldCheckQueue([]);
+  cancelAttackTargeting();
+  await applyRoomUpdate(
+    (cur) => {
+      const curPlayers = cur.players || {};
+      const curMe = curPlayers[myPlayerId] || me;
+      const myRestored = restored.me ? restored.me : restored;
+      const nextPlayers: Record<string, PlayerState> = {
+        ...curPlayers,
+        [myPlayerId]: {
+          ...curMe,
+          ...myRestored,
+        },
+      };
+      if (restored.oppPlayerId && restored.opp && curPlayers[restored.oppPlayerId]) {
+        nextPlayers[restored.oppPlayerId] = {
+          ...curPlayers[restored.oppPlayerId],
+          ...restored.opp,
         };
-      },
-      undefined,
-      true
-    );
-  };
+      }
+      return {
+        ...cur,
+        inspectingText: null,
+        publicReveal: null,
+        publicHandReveal: null,
+        pendingDirectAttack: null,
+        attackTarget: null,
+        players: nextPlayers,
+      };
+    },
+    undefined,
+    true
+  );
+};
 
   const buildInitializedMatchState = async (
     currentRoom: ExtendedRoom,
