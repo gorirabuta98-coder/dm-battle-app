@@ -38,7 +38,9 @@ type SoundEventType =
 type BattleCardInstance = CardInstance & {
   ignored?: boolean;
   shieldOverlaySlot?: string;
-  exLife?: boolean;
+  d2Switched?: boolean;
+  sdAwakened?: boolean;
+  equippedWeapons?: BattleCardInstance[];
 };
 
 interface ShieldSlotData {
@@ -100,6 +102,7 @@ interface TargetZoneCutIn {
 type ExtendedRoom = GameRoom & {
   matchStarted?: boolean;
   readyPlayers?: Record<string, boolean>;
+  leftPlayers?: Record<string, boolean>;
   pendingDirectAttack?: PendingDirectAttack | null;
   attackTarget?: ActiveAttackTarget | null;
   soundEvent?: { id: string; type: SoundEventType; timestamp: number } | null;
@@ -196,15 +199,6 @@ const SOUND_FILE_CANDIDATES: Partial<Record<SoundEventType, string[]>> = {
   customSe2: ['/sounds/se2.mp3', '/sounds/cannon.mp3'],
 };
 
-const QUICK_SOUND_BUTTONS: { label: string; sound: SoundEventType }[] = [
-  { label: '💡 ピコーン！(OK)', sound: 'okPikoon' },
-  { label: '💥 ビーム', sound: 'ability' },
-  { label: '💣 大砲', sound: 'evolve' },
-  { label: '🛡️ ブロック', sound: 'block' },
-  { label: '🔥 革命0', sound: 'revZeroTrigger' },
-  { label: '🌀 D2スイッチ', sound: 'd2Switch' },
-];
-
 function playSynthFallback(type: SoundEventType) {
   try {
     const AudioCtx =
@@ -264,6 +258,17 @@ function playSynthFallback(type: SoundEventType) {
         osc.stop(now + idx * 0.06 + 0.26);
       });
     } else if (type === 'block') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(330, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
     } else {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -298,7 +303,7 @@ function playGameSound(type: SoundEventType) {
     if (candidates && candidates.length > 0) {
       const tryPlay = (index: number) => {
         if (index >= candidates.length) {
-          console.error(`音声ファイルが見つかりません (${type}):`, candidates);
+          playSynthFallback(type);
           return;
         }
         const rawPath = candidates[index];
@@ -317,31 +322,12 @@ function playGameSound(type: SoundEventType) {
   }
 }
 
-function buildCutInEvent(
-  type: CutInEvent['type'],
-  playerName: string,
-  card: BattleCardInstance,
-  subText?: string
-): CutInEvent {
-  const disp = getEffectiveCardDisplay(card);
-  return {
-    id: `cutin-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-    type,
-    playerName,
-    cardName: disp.name || card.name,
-    imageUrl: disp.imageUrl || card.imageUrl,
-    subText,
-    timestamp: Date.now(),
-  };
-}
-
 function assignInitialShieldSlots(cards: BattleCardInstance[]): BattleCardInstance[] {
   return cards.map((c, idx) => ({
     ...c,
     faceUp: false,
     tapped: false,
     ignored: false,
-    exLife: false,
     shieldOverlaySlot: c.shieldOverlaySlot || `S${idx + 1}`,
   }));
 }
@@ -453,7 +439,6 @@ function buildShieldSlots(shieldList: BattleCardInstance[]): ShieldSlotData[] {
     }
   });
 
-  // スロット番号未指定のカードがある場合のみ、空いている枠（またはS6以降）に割り当てる
   unassignedBase.forEach((c) => {
     const emptySlot = Array.from(slotMap.values()).find(
       (s) => !s.baseCard && s.faceUpOverlays.length === 0
@@ -524,6 +509,24 @@ function getEffectiveCardDisplay(card: Partial<BattleCardInstance>) {
   };
 }
 
+function buildCutInEvent(
+  type: CutInEvent['type'],
+  playerName: string,
+  card: BattleCardInstance,
+  subText?: string
+): CutInEvent {
+  const disp = getEffectiveCardDisplay(card);
+  return {
+    id: `cutin-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+    type,
+    playerName,
+    cardName: disp.name || card.name,
+    imageUrl: disp.imageUrl || card.imageUrl,
+    subText,
+    timestamp: Date.now(),
+  };
+}
+
 async function fetchRoomState(roomId: string): Promise<ExtendedRoom | null> {
   const { data, error } = await supabase
     .from('rooms')
@@ -567,8 +570,7 @@ function BattleRoomContent() {
   const [myPlayerId, setMyPlayerId] = useState<string>('');
   const [spectatorShowHands, setSpectatorShowHands] = useState<boolean>(true);
   const [isEvolvingBusy, setIsEvolvingBusy] = useState<boolean>(false);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const [soundBoardOpen, setSoundBoardOpen] = useState<boolean>(false);
+  const [soundEnabled] = useState<boolean>(true);
   const [directAttackModalOpen, setDirectAttackModalOpen] = useState<boolean>(false);
   const [defenseSubMode, setDefenseSubMode] = useState<'main' | 'revZero' | 'blocker'>('main');
   const [targetBlockModalOpen, setTargetBlockModalOpen] = useState<boolean>(false);
@@ -604,71 +606,6 @@ function BattleRoomContent() {
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const currentPlayingBgmKeyRef = useRef<string>('');
 
-  useEffect(() => {
-    import('@/lib/customBgm')
-      .then(({ fetchCustomBgms }) => fetchCustomBgms())
-      .then((list) => {
-        setMyBgmList(list);
-      })
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.volume = bgmVolume;
-    }
-  }, [bgmVolume]);
-
-  useEffect(() => {
-    return () => {
-      if (bgmAudioRef.current) {
-        bgmAudioRef.current.pause();
-        bgmAudioRef.current.src = '';
-        bgmAudioRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleSelectRoomBgm = async (selectedId: string) => {
-    if (isSpectator) return;
-
-    if (selectedId === 'off') {
-      if (bgmAudioRef.current) {
-        bgmAudioRef.current.pause();
-        bgmAudioRef.current.src = '';
-        bgmAudioRef.current = null;
-      }
-      currentPlayingBgmKeyRef.current = '';
-      await applyRoomUpdate(
-        (cur) => ({
-          ...cur,
-          activeBgm: null,
-        }),
-        undefined,
-        true
-      );
-      return;
-    }
-
-    const found = myBgmList.find((t) => t.id === selectedId);
-    if (!found) return;
-
-    await applyRoomUpdate(
-      (cur) => ({
-        ...cur,
-        activeBgm: {
-          id: found.id,
-          name: found.name,
-          url: found.url,
-          startedBy: me?.name || 'プレイヤー',
-          timestamp: Date.now(),
-        },
-      }),
-      undefined,
-      true
-    );
-  };
-
   // ターン切り替わり視覚バナー
   const [turnBanner, setTurnBanner] = useState<TurnBannerState | null>(null);
 
@@ -697,9 +634,6 @@ function BattleRoomContent() {
     card: BattleCardInstance;
     fromEquippedParentId?: string;
   } | null>(null);
-  const [kindanSealPrompt, setKindanSealPrompt] = useState<{
-  selectedTargetIds: string[];
-} | null>(null);
 
   // 墓地横並びモーダル内でタップされたカード
   const [selectedGraveCard, setSelectedGraveCard] = useState<BattleCardInstance | null>(null);
@@ -734,19 +668,8 @@ function BattleRoomContent() {
   const prevCutInIdRef = useRef<string | null>(null);
   const prevPendingDirectIdRef = useRef<string | null>(null);
   const soundEnabledRef = useRef<boolean>(true);
+  const bgmVolumeRef = useRef<number>(0.3);
   const notFoundAlertedRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
-
-  useEffect(() => {
-    roomRef.current = room;
-  }, [room]);
-
-  useEffect(() => {
-    myPlayerIdRef.current = myPlayerId;
-  }, [myPlayerId]);
 
   const [selectedCard, setSelectedCard] = useState<{
     card: BattleCardInstance;
@@ -783,19 +706,37 @@ function BattleRoomContent() {
     selectedMaterials: SelectedEvolutionMaterial[];
   } | null>(null);
 
-  // D2フィールド下敷き格納ビルダー（5ゾーンから表向きで下に格納）
-  const [d2UnderlayBuilder, setD2UnderlayBuilder] = useState<{
-    d2Card: BattleCardInstance;
-    activeTab: EvolutionSourceZone;
-    selectedCards: SelectedEvolutionMaterial[];
-  } | null>(null);
-
   const [revolutionChangePending, setRevolutionChangePending] = useState<{
     card: BattleCardInstance;
     fromZone: 'hand' | 'mana' | 'graveyard';
   } | null>(null);
 
   const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    bgmVolumeRef.current = bgmVolume;
+  }, [bgmVolume]);
+
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
+
+  useEffect(() => {
+    myPlayerIdRef.current = myPlayerId;
+  }, [myPlayerId]);
+
+  useEffect(() => {
+    import('@/lib/customBgm')
+      .then(({ fetchCustomBgms }) => fetchCustomBgms())
+      .then((list) => {
+        setMyBgmList(list);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     setInspectRotationDeg(0);
@@ -908,6 +849,74 @@ function BattleRoomContent() {
     },
     [roomId]
   );
+
+  // room.activeBgm の変化を監視して自分と相手のブラウザで自動再生＆停止
+  useEffect(() => {
+    const activeBgm = room?.activeBgm;
+
+    if (!activeBgm || !activeBgm.url) {
+      if (bgmAudioRef.current) {
+        bgmAudioRef.current.pause();
+        bgmAudioRef.current.src = '';
+        bgmAudioRef.current = null;
+      }
+      currentPlayingBgmKeyRef.current = '';
+      return;
+    }
+
+    const playKey = `${activeBgm.id}-${activeBgm.timestamp}`;
+    if (currentPlayingBgmKeyRef.current === playKey && bgmAudioRef.current) {
+      return;
+    }
+
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.pause();
+      bgmAudioRef.current.src = '';
+    }
+
+    const audio = new Audio(activeBgm.url);
+    audio.loop = false;
+    audio.volume = bgmVolumeRef.current;
+    audio.onended = () => {
+      bgmAudioRef.current = null;
+      currentPlayingBgmKeyRef.current = '';
+      if (!isSpectatorRef.current) {
+        applyRoomUpdate(
+          (cur) => {
+            if (!cur.activeBgm) return cur;
+            return {
+              ...cur,
+              activeBgm: null,
+            };
+          },
+          undefined,
+          true
+        ).catch(() => {});
+      }
+    };
+    audio.play().catch((err) => {
+      console.warn('BGM再生待機（画面タップ後に再生されます）:', err);
+    });
+
+    bgmAudioRef.current = audio;
+    currentPlayingBgmKeyRef.current = playKey;
+  }, [room?.activeBgm, applyRoomUpdate]);
+
+  useEffect(() => {
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.volume = bgmVolume;
+    }
+  }, [bgmVolume]);
+
+  useEffect(() => {
+    return () => {
+      if (bgmAudioRef.current) {
+        bgmAudioRef.current.pause();
+        bgmAudioRef.current.src = '';
+        bgmAudioRef.current = null;
+      }
+    };
+  }, []);
 
   const setInspectingStatus = async (text: string | null, force = false) => {
     if (!roomId) return;
@@ -1035,58 +1044,6 @@ function BattleRoomContent() {
   const isParticipant = !!myPlayerId && playerIds.includes(myPlayerId);
   const isSpectator = !isParticipant || searchParams.get('spectate') === '1';
 
-  // room.activeBgm の変化を監視して自分と相手のブラウザで自動再生＆停止
-  useEffect(() => {
-    const activeBgm = room?.activeBgm;
-
-    if (!activeBgm || !activeBgm.url) {
-      if (bgmAudioRef.current) {
-        bgmAudioRef.current.pause();
-        bgmAudioRef.current.src = '';
-        bgmAudioRef.current = null;
-      }
-      currentPlayingBgmKeyRef.current = '';
-      return;
-    }
-
-    const playKey = `${activeBgm.id}-${activeBgm.timestamp}`;
-    if (currentPlayingBgmKeyRef.current === playKey && bgmAudioRef.current) {
-      return;
-    }
-
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.pause();
-      bgmAudioRef.current.src = '';
-    }
-
-    const audio = new Audio(activeBgm.url);
-    audio.loop = false;
-    audio.volume = bgmVolume;
-    audio.onended = () => {
-      bgmAudioRef.current = null;
-      currentPlayingBgmKeyRef.current = '';
-      if (!isSpectatorRef.current) {
-        applyRoomUpdate(
-          (cur) => {
-            if (!cur.activeBgm) return cur;
-            return {
-              ...cur,
-              activeBgm: null,
-            };
-          },
-          undefined,
-          true
-        ).catch(() => {});
-      }
-    };
-    audio.play().catch((err) => {
-      console.warn('BGM再生待機（画面タップ後に再生されます）:', err);
-    });
-
-    bgmAudioRef.current = audio;
-    currentPlayingBgmKeyRef.current = playKey;
-  }, [room?.activeBgm, applyRoomUpdate, bgmVolume]);
-
   const bottomPlayerId = isParticipant ? myPlayerId : playerIds[1] || playerIds[0];
   const topPlayerId = isParticipant
     ? playerIds.find((id) => id !== myPlayerId)
@@ -1129,6 +1086,77 @@ function BattleRoomContent() {
     !!activeAttackTarget &&
     activeAttackTarget.defenderPlayerId === myPlayerId;
 
+  const deck = (me?.deck || []) as BattleCardInstance[];
+  const hand = (me?.hand || []) as BattleCardInstance[];
+  const mana = (me?.mana || []) as BattleCardInstance[];
+  const shields = (me?.shields || []) as BattleCardInstance[];
+  const battleZone = (me?.battleZone || []) as BattleCardInstance[];
+  const graveyard = (me?.graveyard || []) as BattleCardInstance[];
+  const superDimension = (me?.superDimension || []) as BattleCardInstance[];
+  const oppSuperDimension = (opponent?.superDimension || []) as BattleCardInstance[];
+
+  const oppDeck = (opponent?.deck || []) as BattleCardInstance[];
+  const oppHand = (opponent?.hand || []) as BattleCardInstance[];
+  const oppMana = (opponent?.mana || []) as BattleCardInstance[];
+  const oppShields = (opponent?.shields || []) as BattleCardInstance[];
+  const oppBattleZone = (opponent?.battleZone || []) as BattleCardInstance[];
+  const oppGraveyard = (opponent?.graveyard || []) as BattleCardInstance[];
+
+  const myShieldSlots = buildShieldSlots(shields);
+  const oppShieldSlots = buildShieldSlots(oppShields);
+  const myActiveShieldCount = shields.length;
+  const oppActiveShieldCount = oppShields.length;
+
+  const normalBattleZone = battleZone.filter((c) => !c.kindanRole);
+  const kindanBattleZone = battleZone.find((c) => c.kindanRole);
+
+  const oppNormalBattleZone = oppBattleZone.filter((c) => !c.kindanRole);
+  const oppKindanBattleZone = oppBattleZone.find((c) => c.kindanRole);
+
+  const topGraveyardCard = graveyard.length > 0 ? graveyard[graveyard.length - 1] : null;
+  const oppTopGraveyardCard =
+    oppGraveyard.length > 0 ? oppGraveyard[oppGraveyard.length - 1] : null;
+
+  const handleSelectRoomBgm = async (selectedId: string) => {
+    if (isSpectator) return;
+
+    if (selectedId === 'off') {
+      if (bgmAudioRef.current) {
+        bgmAudioRef.current.pause();
+        bgmAudioRef.current.src = '';
+        bgmAudioRef.current = null;
+      }
+      currentPlayingBgmKeyRef.current = '';
+      await applyRoomUpdate(
+        (cur) => ({
+          ...cur,
+          activeBgm: null,
+        }),
+        undefined,
+        true
+      );
+      return;
+    }
+
+    const found = myBgmList.find((t) => t.id === selectedId);
+    if (!found) return;
+
+    await applyRoomUpdate(
+      (cur) => ({
+        ...cur,
+        activeBgm: {
+          id: found.id,
+          name: found.name,
+          url: found.url,
+          startedBy: me?.name || 'プレイヤー',
+          timestamp: Date.now(),
+        },
+      }),
+      undefined,
+      true
+    );
+  };
+
   const isTargetOfAttack = (
     cardInstanceId: string,
     zone: 'shields' | 'battleZone',
@@ -1155,9 +1183,8 @@ function BattleRoomContent() {
     nextCreatureId: string | null
   ) => {
     if (!me || !myPlayerId || !topPlayerId || isSpectator) return;
-    const currentOppShields = (opponent?.shields || []) as BattleCardInstance[];
     const shieldSlots = nextShieldIds
-      .map((sid) => currentOppShields.find((s) => s.instanceId === sid)?.shieldOverlaySlot)
+      .map((sid) => oppShields.find((s) => s.instanceId === sid)?.shieldOverlaySlot)
       .filter((v): v is string => !!v);
 
     const hasAny = nextShieldIds.length > 0 || !!nextCreatureId;
@@ -1255,6 +1282,7 @@ function BattleRoomContent() {
         shields: me.shields || [],
         battleZone: me.battleZone || [],
         graveyard: me.graveyard || [],
+        superDimension: me.superDimension || [],
       });
       setUndoStack((prev) => [...prev.slice(-19), snapshot]);
     }
@@ -1303,7 +1331,6 @@ function BattleRoomContent() {
         tapped: false,
         underCards: [],
         ignored: false,
-        exLife: false,
         shieldOverlaySlot: undefined,
       }));
 
@@ -1316,26 +1343,6 @@ function BattleRoomContent() {
       },
       true,
       { sound: 'shieldBreak' }
-    );
-  };
-
-  // シールドのEXライフ印をつけ外しする
-  const handleToggleShieldExLife = async (targetCard: BattleCardInstance) => {
-    if (!me || isSpectator) return;
-    const nextExLife = !targetCard.exLife;
-    const nextShields = (me.shields as BattleCardInstance[]).map((s) =>
-      s.instanceId === targetCard.instanceId ? { ...s, exLife: nextExLife } : s
-    );
-    await updateMyState({ shields: nextShields }, true, { sound: 'okPikoon' });
-    setInspectedShieldSlot((prev) =>
-      prev
-        ? {
-            ...prev,
-            cards: prev.cards.map((c) =>
-              c.instanceId === targetCard.instanceId ? { ...c, exLife: nextExLife } : c
-            ),
-          }
-        : null
     );
   };
 
@@ -1722,7 +1729,7 @@ function BattleRoomContent() {
         if (!curMe || !curTargetOwner) return cur;
 
         let sealSourceCard: BattleCardInstance | undefined;
-        let nextMyDeck = [...(curMe.deck || [])];
+        const nextMyDeck = [...(curMe.deck || [])];
         let nextMyHand = [...(curMe.hand || [])];
 
         if (sourceZone === 'deck') {
@@ -1838,7 +1845,6 @@ function BattleRoomContent() {
         : undefined
     );
 
-    // 禁断解放（禁断爆発）した時、相手にクリーチャーがいれば全体封印モーダルを表示
     if (nextAwakened && opponent) {
       const oppTargets = (opponent.battleZone || []).filter(
         (c) => !c.kindanRole && !isD2FieldCard(c)
@@ -1896,7 +1902,7 @@ function BattleRoomContent() {
     );
   };
 
-  // 超次元ゾーンから手札・マナ・墓地・シールド・山札へ移動する（超次元送りにされたメインカード等も戻せる）
+  // 超次元ゾーンから手札・マナ・墓地・シールド・山札へ移動する
   const handleMoveFromSuperDimension = async (
     sdCard: BattleCardInstance,
     toZone: 'hand' | 'mana' | 'graveyard' | 'shields' | 'deckTop' | 'deckBottom'
@@ -1981,7 +1987,6 @@ function BattleRoomContent() {
   const handleReturnToSuperDimension = async (sdCard: BattleCardInstance) => {
     if (!me || isSpectator) return;
 
-    // 他のクリーチャーに装備中のウェポンだった場合はそこから外す
     const nextBZ = battleZone
       .filter((c) => c.instanceId !== sdCard.instanceId)
       .map((c) => {
@@ -2102,7 +2107,6 @@ function BattleRoomContent() {
       faceUp: true,
       underCards: [],
       ignored: false,
-      exLife: false,
       sdAwakened: false,
       equippedWeapons: [],
       shieldOverlaySlot: undefined,
@@ -2151,14 +2155,12 @@ function BattleRoomContent() {
       : currentSD.filter((c) => c.instanceId !== cleanWeapon.instanceId);
 
     const nextBZ = battleZone.map((c) => {
-      let updated = { ...c };
-      // 別のクリーチャーからの装備付け替えだった場合は元から外す
+      const updated: BattleCardInstance = { ...c };
       if (fromParentId && updated.instanceId === fromParentId) {
         updated.equippedWeapons = (updated.equippedWeapons || []).filter(
           (w) => w.instanceId !== cleanWeapon.instanceId
         );
       }
-      // 装備先クリーチャーの equippedWeapons に追加
       if (updated.instanceId === targetCreatureId) {
         const existingWeapons = (updated.equippedWeapons || []).filter(
           (w) => w.instanceId !== cleanWeapon.instanceId
@@ -2339,11 +2341,10 @@ function BattleRoomContent() {
     setSelectedGraveCard(null);
     setBrokenShieldCard(null);
     setEvolutionBuilder(null);
-    setD2UnderlayBuilder(null);
     setInspectedShieldSlot(null);
     setSelectedShieldIds([]);
     setShieldCheckQueue([]);
-    cancelAttackTargeting();
+    await cancelAttackTargeting();
     await applyRoomUpdate(
       (cur) => {
         const curPlayers = cur.players || {};
@@ -2593,11 +2594,10 @@ function BattleRoomContent() {
       setSelectedGraveCard(null);
       setBrokenShieldCard(null);
       setEvolutionBuilder(null);
-    setD2UnderlayBuilder(null);
       setInspectedShieldSlot(null);
       setSelectedShieldIds([]);
       setShieldCheckQueue([]);
-      cancelAttackTargeting();
+      await cancelAttackTargeting();
     } catch (error) {
       console.error(error);
       alert('試合のリセットに失敗しました');
@@ -2605,37 +2605,6 @@ function BattleRoomContent() {
       setResetting(false);
     }
   };
-
-  const deck = (me?.deck || []) as BattleCardInstance[];
-  const hand = (me?.hand || []) as BattleCardInstance[];
-  const mana = (me?.mana || []) as BattleCardInstance[];
-  const shields = (me?.shields || []) as BattleCardInstance[];
-  const battleZone = (me?.battleZone || []) as BattleCardInstance[];
-  const graveyard = (me?.graveyard || []) as BattleCardInstance[];
-  const superDimension = (me?.superDimension || []) as BattleCardInstance[];
-  const oppSuperDimension = (opponent?.superDimension || []) as BattleCardInstance[];
-
-  const oppDeck = (opponent?.deck || []) as BattleCardInstance[];
-  const oppHand = (opponent?.hand || []) as BattleCardInstance[];
-  const oppMana = (opponent?.mana || []) as BattleCardInstance[];
-  const oppShields = (opponent?.shields || []) as BattleCardInstance[];
-  const oppBattleZone = (opponent?.battleZone || []) as BattleCardInstance[];
-  const oppGraveyard = (opponent?.graveyard || []) as BattleCardInstance[];
-
-  const myShieldSlots = buildShieldSlots(shields);
-  const oppShieldSlots = buildShieldSlots(oppShields);
-  const myActiveShieldCount = shields.length;
-  const oppActiveShieldCount = oppShields.length;
-
-  const normalBattleZone = battleZone.filter((c) => !c.kindanRole);
-  const kindanBattleZone = battleZone.find((c) => c.kindanRole);
-
-  const oppNormalBattleZone = oppBattleZone.filter((c) => !c.kindanRole);
-  const oppKindanBattleZone = oppBattleZone.find((c) => c.kindanRole);
-
-  const topGraveyardCard = graveyard.length > 0 ? graveyard[graveyard.length - 1] : null;
-  const oppTopGraveyardCard =
-    oppGraveyard.length > 0 ? oppGraveyard[oppGraveyard.length - 1] : null;
 
   const handleTopDeckTo = async (dest: 'hand' | 'mana' | 'graveyard' | 'shields') => {
     if (!me || isSpectator || deck.length === 0) return alert('山札がありません');
@@ -2700,7 +2669,7 @@ function BattleRoomContent() {
   const handleTurnEnd = async () => {
     if (isSpectator) return;
     if (!topPlayerId) return alert('対戦相手がまだいません');
-    cancelAttackTargeting();
+    await cancelAttackTargeting();
     const nextTurnCount = (room.turnCount || 1) + 1;
     const nextTurnState: ExtendedRoom = {
       ...room,
@@ -2902,7 +2871,6 @@ function BattleRoomContent() {
       fromZone === 'battleZone' &&
       toZone === 'graveyard' &&
       !card.kindanRole &&
-      !isD2FieldCard(card) &&
       !!card.underCards &&
       card.underCards.length > 0;
 
@@ -2928,22 +2896,7 @@ function BattleRoomContent() {
     } else {
       if (fromZone === 'hand') nextHand = removeFrom(nextHand);
       if (fromZone === 'mana') nextMana = removeFrom(nextMana);
-      if (fromZone === 'battleZone') {
-        nextBZ = removeFrom(nextBZ);
-        // D2フィールドが場を離れる時、下敷きカードは墓地へ送る
-        if (isD2FieldCard(card) && toZone !== 'battleZone' && card.underCards && card.underCards.length > 0) {
-          const detachedUnder: BattleCardInstance[] = card.underCards.map((u) => ({
-            ...u,
-            tapped: false,
-            faceUp: true,
-            underCards: [],
-            ignored: false,
-            exLife: false,
-            shieldOverlaySlot: undefined,
-          }));
-          nextGrave = [...nextGrave, ...detachedUnder];
-        }
-      }
+      if (fromZone === 'battleZone') nextBZ = removeFrom(nextBZ);
       if (fromZone === 'shields') nextShields = removeFrom(nextShields);
       if (fromZone === 'graveyard') nextGrave = removeFrom(nextGrave);
     }
@@ -2961,8 +2914,6 @@ function BattleRoomContent() {
     const isEnteringBattleZoneAsD2 =
       toZone === 'battleZone' && fromZone !== 'battleZone' && isD2FieldCard(card);
 
-    const isStayingInShields = toZone === 'shields' || toZone === 'shieldsFaceUp';
-
     const cleanCard: BattleCardInstance = {
       ...card,
       tapped: isEnteringBattleZoneAsD2 ? true : false,
@@ -2973,7 +2924,6 @@ function BattleRoomContent() {
         ? card.underCards || []
         : [],
       ignored: false,
-      exLife: isStayingInShields ? !!card.exLife : false,
       d2Switched: toZone === 'battleZone' ? card.d2Switched || false : false,
       shieldOverlaySlot: resolvedSlot,
     };
@@ -3049,7 +2999,7 @@ function BattleRoomContent() {
     setSelectedCard(null);
   };
 
-const handleAttackDeclare = async (
+  const handleAttackDeclare = async (
     attacker: BattleCardInstance,
     targetOverride?: { shieldIds: string[]; creatureId: string | null }
   ) => {
@@ -3096,7 +3046,6 @@ const handleAttackDeclare = async (
           }
         : null;
 
-    // ※ cancelAttackTargeting() を呼ぶと DB の attackTarget: null と競合するため、ローカル選択状態だけリセット
     setSelectedCard(null);
     setTargetingAttacker(null);
     setSelectedTargetShieldIds([]);
@@ -3109,6 +3058,7 @@ const handleAttackDeclare = async (
       shields: me.shields || [],
       battleZone: me.battleZone || [],
       graveyard: me.graveyard || [],
+      superDimension: me.superDimension || [],
     });
     setUndoStack((prev) => [...prev.slice(-19), snapshot]);
 
@@ -3154,6 +3104,7 @@ const handleAttackDeclare = async (
       shields: me.shields || [],
       battleZone: me.battleZone || [],
       graveyard: me.graveyard || [],
+      superDimension: me.superDimension || [],
     });
     setUndoStack((prev) => [...prev.slice(-19), snapshot]);
     setTargetBlockModalOpen(false);
@@ -3200,11 +3151,12 @@ const handleAttackDeclare = async (
       shields: me.shields || [],
       battleZone: me.battleZone || [],
       graveyard: me.graveyard || [],
+      superDimension: me.superDimension || [],
     });
     setUndoStack((prev) => [...prev.slice(-19), snapshot]);
     setDirectAttackModalOpen(false);
     setSelectedCard(null);
-    cancelAttackTargeting();
+    await cancelAttackTargeting();
 
     const pendingPayload: PendingDirectAttack = {
       id: `da-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -3303,6 +3255,7 @@ const handleAttackDeclare = async (
       shields: me.shields || [],
       battleZone: me.battleZone || [],
       graveyard: me.graveyard || [],
+      superDimension: me.superDimension || [],
     });
     setUndoStack((prev) => [...prev.slice(-19), snapshot]);
 
@@ -3350,6 +3303,7 @@ const handleAttackDeclare = async (
       shields: me.shields || [],
       battleZone: me.battleZone || [],
       graveyard: me.graveyard || [],
+      superDimension: me.superDimension || [],
     });
     setUndoStack((prev) => [...prev.slice(-19), snapshot]);
 
@@ -3391,7 +3345,6 @@ const handleAttackDeclare = async (
       tapped: false,
       underCards: [],
       ignored: false,
-      exLife: false,
       shieldOverlaySlot: undefined,
     };
     const nextHand = [...hand, addedToHand];
@@ -3547,7 +3500,6 @@ const handleAttackDeclare = async (
 
       const sourceNames = selectedMaterials.map((m) => m.card.name).join('・');
       setEvolutionBuilder(null);
-    setD2UnderlayBuilder(null);
       setSelectedCard(null);
 
       await updateMyState(
@@ -3641,23 +3593,19 @@ const handleAttackDeclare = async (
   const handleExtractUnderCard = async (
     topCard: BattleCardInstance,
     underCard: BattleCardInstance,
-    dest: 'hand' | 'graveyard' | 'mana' | 'battleZone' | 'shields' | 'deckTop' | 'deckBottom'
+    dest: 'hand' | 'graveyard' | 'mana' | 'battleZone'
   ) => {
     if (!me || isSpectator) return;
     const remainingUnder = (topCard.underCards || []).filter(
       (u) => u.instanceId !== underCard.instanceId
     );
     const updatedTop: BattleCardInstance = { ...topCard, underCards: remainingUnder };
-    const isFaceUpDest = dest !== 'shields' && dest !== 'deckTop' && dest !== 'deckBottom';
-    const assignedSlot = dest === 'shields' ? getNextEmptyOrNewSlot(shields) : undefined;
     const movedUnder: BattleCardInstance = {
       ...underCard,
-      tapped: dest === 'battleZone' && isD2FieldCard(underCard) ? true : false,
-      faceUp: isFaceUpDest,
+      tapped: false,
+      faceUp: true,
       underCards: [],
       ignored: false,
-      exLife: false,
-      shieldOverlaySlot: assignedSlot,
     };
     const nextBZ = battleZone.map((c) =>
       c.instanceId === topCard.instanceId ? updatedTop : c
@@ -3666,19 +3614,12 @@ const handleAttackDeclare = async (
       nextBZ.push(movedUnder);
     }
 
-    const fromLabel = isD2FieldCard(topCard)
-      ? `D2フィールド「${topCard.name}」の下敷きからバトルゾーンへ！`
-      : '進化元からバトルゾーンへ！';
-
     await updateMyState(
       {
         battleZone: nextBZ,
         ...(dest === 'hand' ? { hand: [...hand, movedUnder] } : {}),
         ...(dest === 'graveyard' ? { graveyard: [...graveyard, movedUnder] } : {}),
         ...(dest === 'mana' ? { mana: [...mana, movedUnder] } : {}),
-        ...(dest === 'shields' ? { shields: [...shields, movedUnder] } : {}),
-        ...(dest === 'deckTop' ? { deck: [movedUnder, ...deck] } : {}),
-        ...(dest === 'deckBottom' ? { deck: [...deck, movedUnder] } : {}),
       },
       true,
       dest === 'battleZone'
@@ -3688,7 +3629,7 @@ const handleAttackDeclare = async (
               type: 'summon',
               playerName: me.name,
               card: movedUnder,
-              subText: fromLabel,
+              subText: '進化元からバトルゾーンへ！',
             },
           }
         : undefined
@@ -3703,197 +3644,6 @@ const handleAttackDeclare = async (
       } else {
         setEvoMaterialsModal({ ...evoMaterialsModal, parentCard: updatedTop });
       }
-    }
-  };
-
-  // D2フィールド下敷き格納ビルダー用ハンドラ
-  const toggleD2UnderlayMaterial = (
-    card: BattleCardInstance,
-    sourceZone: EvolutionSourceZone
-  ) => {
-    if (!d2UnderlayBuilder) return;
-    const exists = d2UnderlayBuilder.selectedCards.some(
-      (m) => m.card.instanceId === card.instanceId
-    );
-    const nextSelected = exists
-      ? d2UnderlayBuilder.selectedCards.filter((m) => m.card.instanceId !== card.instanceId)
-      : [...d2UnderlayBuilder.selectedCards, { card, sourceZone }];
-
-    setD2UnderlayBuilder({
-      ...d2UnderlayBuilder,
-      selectedCards: nextSelected,
-    });
-  };
-
-  const getD2UnderlayCandidates = (): BattleCardInstance[] => {
-    if (!d2UnderlayBuilder) return [];
-    const excludeId = d2UnderlayBuilder.d2Card.instanceId;
-    if (d2UnderlayBuilder.activeTab === 'hand') {
-      return hand.filter((c) => c.instanceId !== excludeId);
-    }
-    if (d2UnderlayBuilder.activeTab === 'deck') {
-      return deck.filter((c) => c.instanceId !== excludeId);
-    }
-    if (d2UnderlayBuilder.activeTab === 'graveyard') {
-      return graveyard.filter((c) => c.instanceId !== excludeId);
-    }
-    if (d2UnderlayBuilder.activeTab === 'mana') {
-      return mana.filter((c) => c.instanceId !== excludeId);
-    }
-    return battleZone.filter((c) => c.instanceId !== excludeId && !c.kindanRole);
-  };
-
-  const handleConfirmD2Underlay = async () => {
-    if (!me || isSpectator || !d2UnderlayBuilder || isEvolvingBusy) return;
-    const { d2Card, selectedCards } = d2UnderlayBuilder;
-    if (selectedCards.length === 0) {
-      return alert('下敷きに格納するカードを1枚以上選んでください');
-    }
-
-    setIsEvolvingBusy(true);
-    try {
-      let nextDeck = [...deck];
-      let nextHand = [...hand];
-      let nextMana = [...mana];
-      let nextGrave = [...graveyard];
-      let nextBZ = [...battleZone];
-
-      const storedCards: BattleCardInstance[] = [];
-      const detachedWeapons: BattleCardInstance[] = [];
-
-      for (const item of selectedCards) {
-        if (item.sourceZone === 'hand') {
-          nextHand = nextHand.filter((c) => c.instanceId !== item.card.instanceId);
-          storedCards.push({
-            ...item.card,
-            tapped: false,
-            faceUp: true,
-            underCards: [],
-            ignored: false,
-            exLife: false,
-            shieldOverlaySlot: undefined,
-          });
-        } else if (item.sourceZone === 'deck') {
-          nextDeck = nextDeck.filter((c) => c.instanceId !== item.card.instanceId);
-          storedCards.push({
-            ...item.card,
-            tapped: false,
-            faceUp: true,
-            underCards: [],
-            ignored: false,
-            exLife: false,
-            shieldOverlaySlot: undefined,
-          });
-        } else if (item.sourceZone === 'graveyard') {
-          nextGrave = nextGrave.filter((c) => c.instanceId !== item.card.instanceId);
-          storedCards.push({
-            ...item.card,
-            tapped: false,
-            faceUp: true,
-            underCards: [],
-            ignored: false,
-            exLife: false,
-            shieldOverlaySlot: undefined,
-          });
-        } else if (item.sourceZone === 'mana') {
-          nextMana = nextMana.filter((c) => c.instanceId !== item.card.instanceId);
-          storedCards.push({
-            ...item.card,
-            tapped: false,
-            faceUp: true,
-            underCards: [],
-            ignored: false,
-            exLife: false,
-            shieldOverlaySlot: undefined,
-          });
-        } else if (item.sourceZone === 'battleZone') {
-          const found = nextBZ.find((c) => c.instanceId === item.card.instanceId);
-          if (found) {
-            nextBZ = nextBZ.filter((c) => c.instanceId !== found.instanceId);
-            if (found.underCards && found.underCards.length > 0) {
-              storedCards.push(
-                ...found.underCards.map((u) => ({
-                  ...u,
-                  tapped: false,
-                  faceUp: true,
-                  underCards: [],
-                  ignored: false,
-                  exLife: false,
-                  shieldOverlaySlot: undefined,
-                }))
-              );
-            }
-            if (found.equippedWeapons && found.equippedWeapons.length > 0) {
-              found.equippedWeapons.forEach((w) => {
-                detachedWeapons.push({
-                  ...w,
-                  tapped: false,
-                  faceUp: true,
-                  underCards: [],
-                  ignored: false,
-                  sdAwakened: false,
-                  equippedWeapons: [],
-                  shieldOverlaySlot: undefined,
-                });
-              });
-            }
-            storedCards.push({
-              ...found,
-              tapped: false,
-              faceUp: true,
-              underCards: [],
-              equippedWeapons: [],
-              ignored: false,
-              exLife: false,
-              shieldOverlaySlot: undefined,
-            });
-          }
-        }
-      }
-
-      const usedDeck = selectedCards.some((m) => m.sourceZone === 'deck');
-      if (usedDeck && nextDeck.length > 1) {
-        for (let i = nextDeck.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [nextDeck[i], nextDeck[j]] = [nextDeck[j], nextDeck[i]];
-        }
-      }
-
-      const updatedD2: BattleCardInstance = {
-        ...d2Card,
-        underCards: [...(d2Card.underCards || []), ...storedCards],
-      };
-
-      nextBZ = nextBZ.map((c) => (c.instanceId === d2Card.instanceId ? updatedD2 : c));
-      const currentSD = (me.superDimension || []) as BattleCardInstance[];
-
-      setD2UnderlayBuilder(null);
-      setSelectedCard(null);
-
-      await updateMyState(
-        {
-          deck: nextDeck,
-          hand: nextHand,
-          mana: nextMana,
-          graveyard: nextGrave,
-          battleZone: nextBZ,
-          ...(detachedWeapons.length > 0
-            ? { superDimension: [...currentSD, ...detachedWeapons] }
-            : {}),
-        },
-        true,
-        {
-          sound: 'ability',
-          cutIn: {
-            type: 'ability',
-            playerName: me.name,
-            card: updatedD2,
-            subText: `📥 D2フィールドの下に ${storedCards.length} 枚を表向きで格納！`,
-          },
-        }
-      );
-    } finally {
-      setIsEvolvingBusy(false);
     }
   };
 
@@ -4063,7 +3813,7 @@ const handleAttackDeclare = async (
             : ''
         } ${equippedWeapons.length > 0 ? (card.tapped ? 'mr-5 my-3' : 'mr-4') : ''}`}
       >
-        {/* 装備中の超次元ウェポンを背後にずらして表示（タップ時も隠れないよう大きく突き出す） */}
+        {/* 装備中の超次元ウェポンを背後にずらして表示 */}
         {equippedWeapons.map((w, wIdx) => {
           const wDisp = getEffectiveCardDisplay(w);
           const offsetTop = card.tapped ? -8 - wIdx * 6 : -5 - wIdx * 5;
@@ -4182,12 +3932,8 @@ const handleAttackDeclare = async (
                   </span>
                 )}
                 {evoCount > 0 && (
-                  <span
-                    className={`absolute bottom-0.5 left-0.5 text-white text-[8px] font-extrabold px-1 rounded shadow z-10 ${
-                      isD2 ? 'bg-cyan-600 border border-cyan-200/80' : 'bg-purple-600'
-                    }`}
-                  >
-                    {isD2 ? `下敷き+${evoCount}` : `進化+${evoCount}`}
+                  <span className="absolute bottom-0.5 left-0.5 bg-purple-600 text-white text-[8px] font-extrabold px-1 rounded shadow z-10">
+                    進化+{evoCount}
                   </span>
                 )}
                 {isIgnored && (
@@ -4207,12 +3953,8 @@ const handleAttackDeclare = async (
                   {card.name}
                 </div>
                 {evoCount > 0 && (
-                  <span
-                    className={`mt-0.5 text-white text-[8px] font-extrabold px-1 rounded shadow ${
-                      isD2 ? 'bg-cyan-600' : 'bg-purple-600'
-                    }`}
-                  >
-                    {isD2 ? `下敷き+${evoCount}` : `進化+${evoCount}`}
+                  <span className="mt-0.5 bg-purple-600 text-white text-[8px] font-extrabold px-1 rounded shadow">
+                    進化+{evoCount}
                   </span>
                 )}
                 {isIgnored && (
@@ -4227,7 +3969,7 @@ const handleAttackDeclare = async (
           )}
         </div>
 
-        {/* クリーチャーの上にシールドの見た目で「封印」カードを重ねて表示（進化元と共存可能） */}
+        {/* クリーチャーの上にシールドの見た目で「封印」カードを重ねて表示 */}
         {hasCreatureSeal && (
           <div
             style={{
@@ -4263,9 +4005,8 @@ const handleAttackDeclare = async (
 
         const isAnyCardSelectedForMulti =
           isMine && allCardsInSlot.some((c) => selectedShieldIds.includes(c.instanceId));
-        const hasExLifeInSlot = allCardsInSlot.some((c) => !!c.exLife);
 
-       const isAnyCardTargeted =
+        const isAnyCardTargeted =
           (!isMine &&
             !isSpectator &&
             !!targetingAttacker &&
@@ -4311,7 +4052,6 @@ const handleAttackDeclare = async (
             return;
           }
 
-          // 自分シールド1回タップ：いきなりブレイクせず、重なり確認＆ブレイク選択モーダルを開く
           setInspectedShieldSlot({
             slot,
             isMine: true,
@@ -4338,8 +4078,6 @@ const handleAttackDeclare = async (
                 ? 'ring-4 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.95)] scale-105 z-10 animate-pulse rounded-md'
                 : isAnyCardSelectedForMulti
                 ? 'ring-4 ring-sky-400 shadow-[0_0_16px_rgba(56,189,248,0.9)] -translate-y-1 z-10 rounded-md'
-                : hasExLifeInSlot
-                ? 'ring-2 ring-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.85)] rounded-md'
                 : ''
             }`}
           >
@@ -4356,23 +4094,10 @@ const handleAttackDeclare = async (
             )}
 
             <div className="relative w-12 h-16 sm:w-14 sm:h-20">
-              {/* ベースの裏盾（または空き枠） */}
               {baseCard ? (
-                <div
-                  className={`w-full h-full rounded-md flex flex-col items-center justify-center shadow-md ${
-                    baseCard.exLife
-                      ? 'bg-gradient-to-br from-cyan-950 via-indigo-950 to-emerald-950 border-2 border-cyan-300 text-cyan-200'
-                      : 'bg-indigo-950 border-2 border-amber-500/80 text-amber-300'
-                  }`}
-                >
+                <div className="w-full h-full rounded-md bg-indigo-950 border-2 border-amber-500/80 text-amber-300 flex flex-col items-center justify-center shadow-md">
                   <span className="text-xs font-extrabold">{slot}</span>
-                  <span
-                    className={`text-[8px] ${
-                      baseCard.exLife ? 'text-cyan-200 font-bold' : 'text-amber-200/80'
-                    }`}
-                  >
-                    {baseCard.exLife ? '✨EXライフ' : '裏盾'}
-                  </span>
+                  <span className="text-[8px] text-amber-200/80">裏盾</span>
                 </div>
               ) : (
                 <div className="w-full h-full rounded-md border border-dashed border-slate-700 bg-slate-900/40 text-slate-600 flex flex-col items-center justify-center">
@@ -4381,7 +4106,6 @@ const handleAttackDeclare = async (
                 </div>
               )}
 
-              {/* スロットの上に重なっている表向きシールド（複数重なりも段差表示） */}
               {faceUpOverlays.map((ov, ovIdx) => (
                 <div
                   key={ov.instanceId}
@@ -4389,11 +4113,7 @@ const handleAttackDeclare = async (
                     top: `${-6 - ovIdx * 4}px`,
                     left: `${4 + ovIdx * 4}px`,
                   }}
-                  className={`absolute w-full h-full rounded-md overflow-hidden border-2 bg-slate-800 shadow-xl z-10 ${
-                    ov.exLife
-                      ? 'border-cyan-300 ring-2 ring-cyan-400/80'
-                      : 'border-amber-300'
-                  }`}
+                  className="absolute w-full h-full rounded-md overflow-hidden border-2 border-amber-300 bg-slate-800 shadow-xl z-10"
                 >
                   {ov.imageUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -4407,23 +4127,11 @@ const handleAttackDeclare = async (
                       {ov.name}
                     </div>
                   )}
-                  <span
-                    className={`absolute bottom-0 inset-x-0 text-slate-950 text-[8px] font-extrabold text-center py-0.5 ${
-                      ov.exLife
-                        ? 'bg-gradient-to-r from-cyan-300 via-teal-200 to-emerald-300'
-                        : 'bg-amber-400'
-                    }`}
-                  >
-                    {ov.exLife ? '✨EXライフ' : `${slot} 表${faceUpOverlays.length > 1 ? `(${faceUpOverlays.length})` : ''}`}
+                  <span className="absolute bottom-0 inset-x-0 bg-amber-400 text-slate-950 text-[8px] font-extrabold text-center py-0.5">
+                    {slot} 表{faceUpOverlays.length > 1 ? `(${faceUpOverlays.length})` : ''}
                   </span>
                 </div>
               ))}
-
-              {hasExLifeInSlot && (
-                <span className="-bottom-2 left-1/2 -translate-x-1/2 absolute whitespace-nowrap bg-gradient-to-r from-cyan-400 via-teal-300 to-emerald-400 text-slate-950 border border-white text-[8px] font-black px-1.5 py-0.5 rounded-full shadow-lg z-30 pointer-events-none">
-                  ✨EXライフ
-                </span>
-              )}
 
               {allCardsInSlot.length > 1 && (
                 <span className="-top-2 -right-2 absolute bg-purple-600 text-white border border-white text-[9px] font-extrabold px-1.5 py-0.5 rounded-full shadow z-20">
@@ -4523,7 +4231,7 @@ const handleAttackDeclare = async (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-2 sm:p-4 max-w-6xl mx-auto">
       <CutInOverlay event={room.cutIn} />
 
-      {/* 相手クリーチャー対象指定カットイン（タップ時と同じ特大サイズで表示） */}
+      {/* 相手クリーチャー対象指定カットイン */}
       {activeTargetZoneCutIn && (
         <div
           onClick={() => setActiveTargetZoneCutIn(null)}
@@ -4889,12 +4597,12 @@ const handleAttackDeclare = async (
         </div>
       )}
 
-      {/* 自分が攻撃宣言した後の表示バナー（攻撃対象が光り続け、ボタンで解除可能） */}
+      {/* 自分が攻撃宣言した後の表示バナー */}
       {!isSpectator &&
         !targetingAttacker &&
         activeAttackTarget &&
         !activeAttackTarget.isPreview &&
-        activeAttackTarget.attackerPlayerId === myPlayerId && (
+        activeAttackTarget.attackerPlayerId === me?.id && (
           <div className="my-1.5 p-2.5 bg-amber-950/95 border-2 border-amber-400 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-100 shadow-lg">
             <span>
               ⚔️ 「{activeAttackTarget.attackerCardName}」で攻撃宣言中 → 対象：
@@ -5366,22 +5074,11 @@ const handleAttackDeclare = async (
                 return (
                   <div
                     key={c.instanceId}
-                    className={`rounded-xl p-2.5 flex flex-col items-center w-36 sm:w-40 shrink-0 space-y-2 transition ${
-                      c.exLife
-                        ? 'bg-gradient-to-b from-cyan-950/90 to-slate-900 border-2 border-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.5)]'
-                        : 'bg-slate-800 border border-amber-400/60'
-                    }`}
+                    className="bg-slate-800 border border-amber-400/60 rounded-xl p-2.5 flex flex-col items-center w-32 sm:w-36 shrink-0 space-y-2"
                   >
-                    <div className="flex items-center gap-1 flex-wrap justify-center">
-                      <span className="px-2 py-0.5 bg-amber-500/20 border border-amber-400 text-amber-200 rounded text-[10px] font-extrabold">
-                        {layerLabel}
-                      </span>
-                      {c.exLife && (
-                        <span className="px-2 py-0.5 bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 rounded text-[10px] font-black shadow">
-                          ✨EXライフ
-                        </span>
-                      )}
-                    </div>
+                    <span className="px-2 py-0.5 bg-amber-500/20 border border-amber-400 text-amber-200 rounded text-[10px] font-extrabold">
+                      {layerLabel}
+                    </span>
 
                     {c.faceUp && c.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -5394,22 +5091,12 @@ const handleAttackDeclare = async (
                             ownerName: inspectedShieldSlot.ownerName,
                           })
                         }
-                        className={`cursor-pointer w-24 h-34 object-cover rounded hover:scale-105 transition ${
-                          c.exLife ? 'border-2 border-cyan-300' : 'border border-slate-600'
-                        }`}
+                        className="cursor-pointer w-24 h-34 object-cover rounded border border-slate-600 hover:scale-105 transition"
                       />
                     ) : (
-                      <div
-                        className={`w-24 h-34 rounded-lg flex flex-col items-center justify-center text-xs font-extrabold ${
-                          c.exLife
-                            ? 'bg-gradient-to-br from-cyan-950 via-indigo-950 to-emerald-950 border-2 border-cyan-300 text-cyan-200'
-                            : 'bg-indigo-950 border-2 border-amber-500/70 text-amber-300'
-                        }`}
-                      >
+                      <div className="w-24 h-34 rounded-lg bg-indigo-950 border-2 border-amber-500/70 text-amber-300 flex flex-col items-center justify-center text-xs font-extrabold">
                         <span>{inspectedShieldSlot.slot}</span>
-                        <span className="text-[10px] mt-1">
-                          {c.exLife ? '✨EXライフ盾' : '裏向きシールド'}
-                        </span>
+                        <span className="text-[10px] mt-1">裏向きシールド</span>
                       </div>
                     )}
 
@@ -5431,18 +5118,6 @@ const handleAttackDeclare = async (
                         🔍 拡大して見る
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleToggleShieldExLife(c)}
-                      className={`w-full py-1.5 rounded-lg text-[11px] font-extrabold border transition shadow ${
-                        c.exLife
-                          ? 'bg-slate-700 hover:bg-slate-600 text-cyan-200 border-cyan-400/70'
-                          : 'bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 border-cyan-200'
-                      }`}
-                    >
-                      {c.exLife ? '✕ EXライフの印を外す' : '✨ EXライフの印をつける'}
-                    </button>
 
                     <button
                       type="button"
@@ -6112,28 +5787,15 @@ const handleAttackDeclare = async (
                           isMine: false,
                         });
                       }}
-                      className={`w-full py-2.5 px-3 border-2 rounded-xl text-xs font-extrabold flex items-center justify-between shadow transition ${
-                        isD2FieldCard(inspectCard.card)
-                          ? 'bg-cyan-950/90 hover:bg-cyan-900 border-cyan-400/80 text-cyan-100'
-                          : 'bg-purple-900/90 hover:bg-purple-800 border-purple-400/80 text-purple-100'
-                      }`}
+                      className="w-full py-2.5 px-3 bg-purple-900/90 hover:bg-purple-800 border-2 border-purple-400/80 rounded-xl text-xs font-extrabold text-purple-100 flex items-center justify-between shadow transition"
                     >
-                      <span>
-                        {isD2FieldCard(inspectCard.card)
-                          ? `📂 下敷きのカードを確認する (${evoMats.length}枚)`
-                          : `🧬 進化元を確認する (${evoMats.length}枚)`}
-                      </span>
-                      <span
-                        className={`text-[11px] px-2 py-0.5 rounded-full ${
-                          isD2FieldCard(inspectCard.card) ? 'bg-cyan-600' : 'bg-purple-600'
-                        }`}
-                      >
+                      <span>🧬 進化元を確認する ({evoMats.length}枚)</span>
+                      <span className="text-[11px] bg-purple-600 px-2 py-0.5 rounded-full">
                         一覧を開く →
                       </span>
                     </button>
                   )}
 
-                  {/* 装備中の超次元ウェポン一覧（自分・相手両方対応・タップで拡大確認） */}
                   {(inspectCard.card.equippedWeapons?.length || 0) > 0 && (
                     <div className="w-full bg-cyan-950/70 border border-cyan-400/60 p-2.5 rounded-xl text-xs space-y-2">
                       <div className="text-cyan-300 font-extrabold flex items-center justify-between">
@@ -6191,7 +5853,6 @@ const handleAttackDeclare = async (
               inspectCard.isOpponentCard &&
               inspectCard.sourceZone === 'battleZone' && (
                 <>
-                  {/* 相手クリーチャーへの封印コントロール */}
                   {!inspectCard.card.kindanRole && !isD2FieldCard(inspectCard.card) && (
                     <div className="w-full bg-indigo-950/70 border border-amber-400/60 rounded-xl p-2 space-y-1.5">
                       <div className="text-[11px] font-extrabold text-amber-300 text-center">
@@ -6248,7 +5909,6 @@ const handleAttackDeclare = async (
                       : '🌑 暗くする'}
                   </button>
 
-                  {/* 🎯 このクリーチャーを選択 */}
                   <div className="w-full space-y-2">
                     <button
                       type="button"
@@ -6697,37 +6357,237 @@ const handleAttackDeclare = async (
                       });
                       setSelectedCard(null);
                     }}
-                    className="py-2 bg-fuchsia-600 hover:bg-fuchsia-500 rounded"
+                    className="py-2 bg-fuchsia-700 hover:bg-fuchsia-600 rounded"
                   >
                     🔄 革命チェンジ
                   </button>
                   <button
-                    onClick={async () => {
-                      const c = selectedCard.card;
-                      await moveCard(c, 'hand', 'graveyard', true, undefined, {
-                        type: 'ability',
-                        playerName: me?.name || '自分',
-                        card: c,
-                        subText: '呪文を詠唱！',
-                      });
-                      if (soundEnabledRef.current) {
-                        playGameSound('spell');
-                      }
-                    }}
-                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded col-span-2"
+                    onClick={() => moveCard(selectedCard.card, 'hand', 'graveyard')}
+                    className="py-2 bg-rose-700 hover:bg-rose-600 rounded"
                   >
-                    ✨ 呪文を唱える（提示→墓地）
+                    墓地に置く
                   </button>
+                  <button
+                    onClick={() => moveCard(selectedCard.card, 'hand', 'shields')}
+                    className="py-2 bg-amber-700 hover:bg-amber-600 rounded"
+                  >
+                    シールドに置く
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedCard.card, 'hand', 'deckTop')}
+                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded"
+                  >
+                    山札の上に置く
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedCard.card, 'hand', 'deckBottom')}
+                    className="py-2 bg-indigo-800 hover:bg-indigo-700 rounded"
+                  >
+                    山札の下に置く
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSendToSuperDimension(selectedCard.card, 'hand')}
+                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded col-span-2"
+                  >
+                    🌌 超次元ゾーンへ送る
+                  </button>
+                </>
+              )}
+
+              {selectedCard.zone === 'battleZone' && (
+                <>
+                  {!selectedCard.card.kindanRole && (
+                    <>
+                      <button
+                        onClick={() => toggleTap(selectedCard.card, 'battleZone')}
+                        className="py-2 bg-sky-600 hover:bg-sky-500 rounded"
+                      >
+                        {selectedCard.card.tapped ? 'アンタップ' : 'タップ'}
+                      </button>
+
+                      {isD2FieldCard(selectedCard.card) ? (
+                        <button
+                          onClick={() => handleActivateD2Switch(selectedCard.card)}
+                          className={`py-2 rounded font-extrabold border ${
+                            selectedCard.card.d2Switched
+                              ? 'bg-slate-700 hover:bg-slate-600 border-slate-400 text-slate-200'
+                              : 'bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 border-fuchsia-300 text-white shadow'
+                          }`}
+                        >
+                          {selectedCard.card.d2Switched
+                            ? '↩️ D2スイッチ解除'
+                            : '🔄 D2スイッチ発動'}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => openAttackTargeting(selectedCard.card)}
+                          className="py-2 bg-rose-600 hover:bg-rose-500 border border-yellow-300/70 rounded font-extrabold"
+                        >
+                          🎯 攻撃先を指定して攻撃
+                        </button>
+                      )}
+
+                      {selectedCard.card.isSuperDimension && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSuperDimensionAwaken(selectedCard.card)}
+                            className="py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold rounded col-span-2 shadow"
+                          >
+                            {selectedCard.card.sdAwakened
+                              ? '↩️ 裏面（覚醒前）に戻す'
+                              : '🔥 覚醒・龍解する（表裏反転）'}
+                          </button>
+
+                          {!selectedCard.card.sdAwakened && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = selectedCard.card;
+                                setSelectedCard(null);
+                                setEquippingWeapon({ card: target });
+                              }}
+                              className="py-2 bg-cyan-600 hover:bg-cyan-500 text-white font-extrabold rounded col-span-2 border border-cyan-300 shadow"
+                            >
+                              ⚔️ 他のクリーチャーに装備させる
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleReturnToSuperDimension(selectedCard.card)}
+                            className="py-2 bg-purple-700 hover:bg-purple-600 text-white font-extrabold rounded col-span-2 border border-purple-300/70"
+                          >
+                            🌌 超次元ゾーンに戻す
+                          </button>
+                        </>
+                      )}
+
+                      {!selectedCard.card.isSuperDimension && !isD2FieldCard(selectedCard.card) && (
+                        <div className="col-span-2 bg-indigo-950/60 border border-amber-400/50 rounded-lg p-2 space-y-1.5">
+                          <div className="text-[10px] font-extrabold text-amber-300 text-center">
+                            🔒 自分のクリーチャーに封印を付ける / 外す
+                          </div>
+                          <div
+                            className={`grid ${
+                              getCreatureSeals(selectedCard.card).length > 0
+                                ? 'grid-cols-2'
+                                : 'grid-cols-1'
+                            } gap-1.5`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = selectedCard.card;
+                                setSelectedCard(null);
+                                setSealAttachModal({
+                                  targetCard: target,
+                                  isOpponentTarget: false,
+                                  sourceZone: deck.length > 0 ? 'deck' : 'hand',
+                                  selectedHandCardId: hand[0]?.instanceId || null,
+                                });
+                              }}
+                              disabled={deck.length === 0 && hand.length === 0}
+                              className="py-1.5 px-2 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold rounded text-[11px]"
+                            >
+                              🔒 封印を付ける
+                            </button>
+                            {getCreatureSeals(selectedCard.card).length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRemoveCreatureSeal(selectedCard.card, false)
+                                }
+                                className="py-1.5 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded text-[11px]"
+                              >
+                                🔓 封印を1枚外す
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {!selectedCard.card.isSuperDimension && (
+                        <>
+                          <button
+                            onClick={() => handleToggleMyIgnore(selectedCard.card)}
+                            className={`py-2 rounded font-extrabold col-span-2 border ${
+                              selectedCard.card.ignored
+                                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-200'
+                                : 'bg-slate-700 hover:bg-slate-600 text-white border-slate-400'
+                            }`}
+                          >
+                            {selectedCard.card.ignored
+                              ? '☀️ 元の明るさに戻す'
+                              : '🌑 暗くする'}
+                          </button>
+
+                          <button
+                            onClick={() => moveCard(selectedCard.card, 'battleZone', 'graveyard')}
+                            className="py-2 bg-rose-700 hover:bg-rose-600 rounded"
+                          >
+                            破壊（墓地へ）
+                          </button>
+                          <button
+                            onClick={() => moveCard(selectedCard.card, 'battleZone', 'hand')}
+                            className="py-2 bg-emerald-700 hover:bg-emerald-600 rounded"
+                          >
+                            手札に戻す
+                          </button>
+                          <button
+                            onClick={() => moveCard(selectedCard.card, 'battleZone', 'mana')}
+                            className="py-2 bg-lime-700 hover:bg-lime-600 rounded"
+                          >
+                            マナに送る
+                          </button>
+                          <button
+                            onClick={() => moveCard(selectedCard.card, 'battleZone', 'shields')}
+                            className="py-2 bg-amber-700 hover:bg-amber-600 rounded"
+                          >
+                            シールドに置く
+                          </button>
+                          <button
+                            onClick={() => moveCard(selectedCard.card, 'battleZone', 'deckTop')}
+                            className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded"
+                          >
+                            山札の上に置く
+                          </button>
+                          <button
+                            onClick={() => moveCard(selectedCard.card, 'battleZone', 'deckBottom')}
+                            className="py-2 bg-indigo-800 hover:bg-indigo-700 rounded"
+                          >
+                            山札の下に置く
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSendToSuperDimension(selectedCard.card, 'battleZone')
+                            }
+                            className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded col-span-2"
+                          >
+                            🌌 超次元ゾーンへ送る
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
                 </>
               )}
 
               {selectedCard.zone === 'mana' && (
                 <>
                   <button
-                    onClick={() => moveCard(selectedCard.card, 'mana', 'battleZone')}
-                    className="py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded col-span-2"
+                    onClick={() => toggleTap(selectedCard.card, 'mana')}
+                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded"
                   >
-                    マナから場に出す（召喚）
+                    {selectedCard.card.tapped ? 'アンタップする' : 'タップする'}
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedCard.card, 'mana', 'battleZone')}
+                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded"
+                  >
+                    マナから場に出す
                   </button>
                   <button
                     onClick={() => {
@@ -6751,417 +6611,191 @@ const handleAttackDeclare = async (
                       });
                       setSelectedCard(null);
                     }}
-                    className="py-2 bg-fuchsia-600 hover:bg-fuchsia-500 rounded"
+                    className="py-2 bg-fuchsia-700 hover:bg-fuchsia-600 rounded"
                   >
-                    🔄 マナからチェンジ
+                    🔄 マナから革命チェンジ
                   </button>
                   <button
-                    onClick={() => toggleTap(selectedCard.card, 'mana')}
-                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded col-span-2"
+                    onClick={() => moveCard(selectedCard.card, 'mana', 'hand')}
+                    className="py-2 bg-emerald-700 hover:bg-emerald-600 rounded"
                   >
-                    {selectedCard.card.tapped ? 'アンタップ(起こす)' : 'タップ(横にする)'}
+                    手札に回収
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedCard.card, 'mana', 'graveyard')}
+                    className="py-2 bg-rose-700 hover:bg-rose-600 rounded"
+                  >
+                    墓地に置く
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSendToSuperDimension(selectedCard.card, 'mana')}
+                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded col-span-2"
+                  >
+                    🌌 超次元ゾーンへ送る
                   </button>
                 </>
               )}
 
-              {selectedCard.zone === 'battleZone' && (
+              {selectedCard.zone === 'graveyard' && (
                 <>
-                  {/* 自分のクリーチャーへの封印コントロール */}
-                  {!selectedCard.card.kindanRole && !isD2FieldCard(selectedCard.card) && (
-                    <div className="col-span-2 bg-indigo-950/70 border border-amber-400/60 rounded-xl p-2 space-y-1.5">
-                      <div className="text-[11px] font-extrabold text-amber-300 text-center">
-                        🔒 封印コントロール（何枚でも重ねられます）
-                      </div>
-                      <div
-                        className={`grid ${
-                          getCreatureSeals(selectedCard.card).length > 0
-                            ? 'grid-cols-2'
-                            : 'grid-cols-1'
-                        } gap-1.5`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = selectedCard.card;
-                            setSelectedCard(null);
-                            setSealAttachModal({
-                              targetCard: target,
-                              isOpponentTarget: false,
-                              sourceZone: deck.length > 0 ? 'deck' : 'hand',
-                              selectedHandCardId: hand[0]?.instanceId || null,
-                            });
-                          }}
-                          disabled={deck.length === 0 && hand.length === 0}
-                          className="py-2 px-2 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold rounded-lg text-[11px] shadow transition"
-                        >
-                          🔒 封印を付ける
-                        </button>
-
-                        {getCreatureSeals(selectedCard.card).length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveCreatureSeal(selectedCard.card, false)}
-                            className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-lg text-[11px] shadow transition"
-                          >
-                            🔓 封印を1枚外す（墓地へ）
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
                   <button
-                    onClick={() => openAttackTargeting(selectedCard.card)}
-                    className="py-2.5 bg-rose-600 hover:bg-rose-500 rounded col-span-2 text-sm border border-yellow-300/60"
+                    onClick={() => moveCard(selectedCard.card, 'graveyard', 'hand')}
+                    className="py-2 bg-emerald-600 hover:bg-emerald-500 rounded"
                   >
-                    🎯 攻撃先を指定して攻撃（盾・相手キャラ）
-                  </button>
-
-                  {selectedCard.card.isSuperDimension && (
-                    <>
-                      <button
-                        onClick={() => handleToggleSuperDimensionAwaken(selectedCard.card)}
-                        className="py-2.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded col-span-2 text-xs sm:text-sm font-extrabold shadow-lg border border-yellow-300/70"
-                      >
-                        {selectedCard.card.sdAwakened
-                          ? '↩️ 覚醒・龍解前（表面）に戻す'
-                          : '🔥 覚醒・龍解する（裏返す）'}
-                      </button>
-                      <button
-                        onClick={() => {
-                          const target = selectedCard.card;
-                          setSelectedCard(null);
-                          setEquippingWeapon({ card: target });
-                        }}
-                        className="py-2 bg-cyan-700 hover:bg-cyan-600 border border-cyan-300/70 text-white rounded col-span-2 font-extrabold"
-                      >
-                        ⚔️ クリーチャーに装備する
-                      </button>
-                      <button
-                        onClick={() => handleReturnToSuperDimension(selectedCard.card)}
-                        className="py-2 bg-purple-950 hover:bg-purple-900 border border-purple-400/70 text-purple-200 rounded col-span-2 font-extrabold"
-                      >
-                        🌌 超次元ゾーンに戻す（表向き）
-                      </button>
-                    </>
-                  )}
-                  
-                  <button
-                    onClick={() => toggleTap(selectedCard.card, 'battleZone')}
-                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded"
-                  >
-                    {selectedCard.card.tapped ? 'アンタップ(起こす)' : 'タップ(横にする)'}
+                    手札に回収
                   </button>
                   <button
-                    onClick={async () => {
-                      const c = selectedCard.card;
+                    onClick={() => moveCard(selectedCard.card, 'graveyard', 'battleZone')}
+                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded"
+                  >
+                    墓地から場に出す
+                  </button>
+                  <button
+                    onClick={() => {
+                      setEvolutionBuilder({
+                        evolvingCard: selectedCard.card,
+                        fromZone: 'graveyard',
+                        activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'graveyard',
+                        selectedMaterials: [],
+                      });
                       setSelectedCard(null);
-                      if (me) {
-                        await applyRoomUpdate((cur) => cur, {
-                          sound: 'ability',
-                          cutIn: {
-                            type: 'ability',
-                            playerName: me.name,
-                            card: c,
-                            subText: '能力発動！',
-                          },
-                        });
-                      }
                     }}
-                    className="py-2 bg-cyan-600 hover:bg-cyan-500 rounded"
+                    className="py-2 bg-purple-600 hover:bg-purple-500 rounded col-span-2"
                   >
-                    ⚡ 能力発動でカード提示
+                    🧬 墓地から進化
                   </button>
-                  {isD2FieldCard(selectedCard.card) && (
-                    <>
-                      <button
-                        onClick={() => handleActivateD2Switch(selectedCard.card)}
-                        className={`py-2 rounded col-span-2 font-extrabold border transition shadow ${
-                          selectedCard.card.d2Switched
-                            ? 'bg-slate-700 hover:bg-slate-600 text-cyan-200 border-cyan-500/50'
-                            : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white border-cyan-300'
-                        }`}
-                      >
-                        {selectedCard.card.d2Switched
-                          ? '🔄 D2スイッチを未使用状態に戻す（現在：発動済み）'
-                          : '🌀🔄 D2スイッチ発動！！（専用SE＆カットイン）'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targetD2 = selectedCard.card;
-                          setSelectedCard(null);
-                          setD2UnderlayBuilder({
-                            d2Card: targetD2,
-                            activeTab: 'hand',
-                            selectedCards: [],
-                          });
-                        }}
-                        className="py-2 rounded col-span-2 font-extrabold border border-cyan-300/80 bg-cyan-900/90 hover:bg-cyan-800 text-cyan-100 shadow transition"
-                      >
-                        📥 下敷きにカードを格納する（5ゾーンから表向き）
-                      </button>
-                    </>
-                  )}
                   <button
-                    onClick={() => handleToggleMyIgnore(selectedCard.card)}
-                    className={`py-2 rounded col-span-2 font-extrabold border transition ${
-                      selectedCard.card.ignored
-                        ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-yellow-200'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-500'
-                    }`}
+                    onClick={() => moveCard(selectedCard.card, 'graveyard', 'mana')}
+                    className="py-2 bg-lime-700 hover:bg-lime-600 rounded"
                   >
-                    {selectedCard.card.ignored
-                      ? '☀️ 元の明るさに戻す（行動不能・無視を解除）'
-                      : '🌑 暗くする（攻撃・ブロック不可／無視の目印）'}
+                    マナに置く
+                  </button>
+                  <button
+                    onClick={() => moveCard(selectedCard.card, 'graveyard', 'deckBottom')}
+                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded"
+                  >
+                    山札の下に戻す
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSendToSuperDimension(selectedCard.card, 'graveyard')}
+                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded col-span-2"
+                  >
+                    🌌 超次元ゾーンへ送る
                   </button>
                 </>
-              )}
-
-              {/* 禁断以外の任意のカードをいつでも超次元ゾーンへ送るボタン */}
-              {!selectedCard.card.kindanRole && !selectedCard.card.isSuperDimension && (
-                <button
-                  onClick={() =>
-                    handleSendToSuperDimension(selectedCard.card, selectedCard.zone)
-                  }
-                  className="py-2 bg-purple-950 hover:bg-purple-900 border border-purple-400/70 text-purple-200 rounded col-span-2 font-extrabold"
-                >
-                  🌌 超次元ゾーンへ送る
-                </button>
               )}
             </div>
 
-            {/* 装備中の超次元ウェポン一覧＆龍解・付け替え操作 */}
+            {/* 装備中の超次元ウェポン一覧（タップで拡大／龍解・装備解除／付け替えが可能） */}
             {selectedCard.zone === 'battleZone' &&
               (selectedCard.card.equippedWeapons?.length || 0) > 0 && (
-                <div className="pt-2 border-t border-cyan-500/40 space-y-2">
-                  <div className="text-[11px] font-extrabold text-cyan-300">
-                    ⚔️ 装備中の超次元ウェポン ({selectedCard.card.equippedWeapons?.length}枚)
+                <div className="bg-cyan-950/60 border border-cyan-400/60 p-2.5 rounded-xl space-y-2 text-xs">
+                  <div className="font-extrabold text-cyan-300 flex items-center justify-between">
+                    <span>
+                      ⚔️ 装備中の超次元ウェポン ({selectedCard.card.equippedWeapons?.length}枚)
+                    </span>
+                    <span className="text-[10px] text-cyan-200/80 font-normal">
+                      カードタップで拡大
+                    </span>
                   </div>
-                  <div className="space-y-2">
-                    {(selectedCard.card.equippedWeapons as BattleCardInstance[]).map((w) => {
-                      const wDisp = getEffectiveCardDisplay(w);
-                      return (
+                  {(selectedCard.card.equippedWeapons as BattleCardInstance[]).map((w) => {
+                    const wDisp = getEffectiveCardDisplay(w);
+                    return (
+                      <div
+                        key={w.instanceId}
+                        className="bg-slate-900/90 border border-cyan-500/50 p-2 rounded-lg space-y-1.5"
+                      >
                         <div
-                          key={w.instanceId}
-                          className="bg-cyan-950/50 border border-cyan-500/50 p-2 rounded-xl space-y-1.5"
+                          onClick={() =>
+                            setInspectCard({
+                              card: { ...w, name: wDisp.name, imageUrl: wDisp.imageUrl },
+                              ownerName: me?.name || '自分',
+                            })
+                          }
+                          className="flex items-center gap-2 cursor-pointer hover:bg-slate-800/80 p-1 rounded transition"
                         >
-                          <div
-                            onClick={() =>
-                              setInspectCard({
-                                card: { ...w, name: wDisp.name, imageUrl: wDisp.imageUrl },
-                                ownerName: me?.name || '自分',
-                              })
-                            }
-                            className="flex items-center gap-2 cursor-pointer hover:bg-cyan-900/40 p-1 rounded-lg transition"
-                          >
-                            {wDisp.imageUrl && (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={wDisp.imageUrl}
-                                alt={wDisp.name}
-                                className="w-10 h-14 object-cover rounded border border-cyan-400/60 shrink-0"
-                              />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-extrabold text-white truncate">
-                                {wDisp.name}
-                              </div>
-                              {w.backName && (
-                                <div className="text-[10px] text-amber-300 truncate">
-                                  龍解後：{w.backName}
-                                </div>
-                              )}
-                              <div className="text-[9px] text-cyan-300 mt-0.5">
-                                タップで拡大確認
-                              </div>
+                          {wDisp.imageUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={wDisp.imageUrl}
+                              alt={wDisp.name}
+                              className="w-10 h-14 object-cover rounded border border-cyan-300/70 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-14 bg-slate-800 rounded flex items-center justify-center text-[9px] text-cyan-200 p-0.5 text-center shrink-0">
+                              {wDisp.name}
                             </div>
-                            <span className="px-2 py-1 bg-slate-800 rounded text-[10px] font-bold shrink-0">
-                              🔍 拡大
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold">
-                            <button
-                              type="button"
-                              onClick={() => handleDetachOrRyukaiEquippedWeapon(w, true)}
-                              className="py-1.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-lg shadow"
-                            >
-                              🔥 龍解して場に出す
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDetachOrRyukaiEquippedWeapon(w, false)}
-                              className="py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg"
-                            >
-                              📤 装備解除(場へ)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const parentId = selectedCard.card.instanceId;
-                                setSelectedCard(null);
-                                setEquippingWeapon({
-                                  card: w,
-                                  fromEquippedParentId: parentId,
-                                });
-                              }}
-                              className="py-1.5 bg-cyan-800 hover:bg-cyan-700 text-cyan-100 rounded-lg"
-                            >
-                              🔄 別キャラへ装備
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleReturnToSuperDimension(w)}
-                              className="py-1.5 bg-purple-950 hover:bg-purple-900 border border-purple-400/50 text-purple-200 rounded-lg"
-                            >
-                              🌌 超次元へ戻す
-                            </button>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="font-extrabold text-white truncate">{wDisp.name}</div>
+                            <div className="text-[10px] text-cyan-300">🔍 タップして拡大表示</div>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
+                        <div className="grid grid-cols-3 gap-1 text-[10px] font-extrabold">
+                          <button
+                            type="button"
+                            onClick={() => handleDetachOrRyukaiEquippedWeapon(w, true)}
+                            className="py-1.5 px-1 bg-gradient-to-r from-amber-500 to-orange-600 text-slate-950 rounded shadow"
+                          >
+                            🔥 龍解する
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDetachOrRyukaiEquippedWeapon(w, false)}
+                            className="py-1.5 px-1 bg-sky-700 hover:bg-sky-600 text-white rounded"
+                          >
+                            ⚔️ 外して場へ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const parentId = selectedCard.card.instanceId;
+                              setSelectedCard(null);
+                              setEquippingWeapon({ card: w, fromEquippedParentId: parentId });
+                            }}
+                            className="py-1.5 px-1 bg-cyan-800 hover:bg-cyan-700 text-cyan-100 rounded"
+                          >
+                            🔄 付け替え
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
+            {/* 進化元一覧を開くボタン（自分のバトルゾーンカードに進化元がある場合） */}
             {selectedCard.zone === 'battleZone' &&
               !selectedCard.card.kindanRole &&
               getEvolutionMaterials(selectedCard.card).length > 0 && (
-                <div
-                  className={`pt-2 border-t ${
-                    isD2FieldCard(selectedCard.card)
-                      ? 'border-cyan-500/40'
-                      : 'border-purple-500/40'
-                  }`}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetParent = selectedCard.card;
+                    setSelectedCard(null);
+                    setSelectedEvoModalCard(null);
+                    setEvoMaterialsModal({
+                      parentCard: targetParent,
+                      ownerName: me?.name || '自分',
+                      isMine: true,
+                    });
+                  }}
+                  className="w-full py-2.5 px-3 bg-purple-900/90 hover:bg-purple-800 border-2 border-purple-400/80 rounded-xl text-xs font-extrabold text-purple-100 flex items-center justify-between shadow transition"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetParent = selectedCard.card;
-                      setSelectedCard(null);
-                      setSelectedEvoModalCard(null);
-                      setEvoMaterialsModal({
-                        parentCard: targetParent,
-                        ownerName: me?.name || '自分',
-                        isMine: true,
-                      });
-                    }}
-                    className={`w-full py-2.5 px-3 border-2 rounded-xl text-xs font-extrabold flex items-center justify-between shadow transition ${
-                      isD2FieldCard(selectedCard.card)
-                        ? 'bg-cyan-950/90 hover:bg-cyan-900 border-cyan-400/80 text-cyan-100'
-                        : 'bg-purple-900/90 hover:bg-purple-800 border-purple-400/80 text-purple-100'
-                    }`}
-                  >
-                    <span>
-                      {isD2FieldCard(selectedCard.card)
-                        ? `📂 下敷きのカード (${getEvolutionMaterials(selectedCard.card).length}枚)`
-                        : `🧬 下に重なっている進化元 (${getEvolutionMaterials(selectedCard.card).length}枚)`}
-                    </span>
-                    <span
-                      className={`text-[11px] px-2 py-0.5 rounded-full ${
-                        isD2FieldCard(selectedCard.card) ? 'bg-cyan-600' : 'bg-purple-600'
-                      }`}
-                    >
-                      {isD2FieldCard(selectedCard.card) ? '一覧・場に出す →' : '画像一覧で操作 →'}
-                    </span>
-                  </button>
-                </div>
+                  <span>
+                    🧬 進化元を確認・取り出す ({getEvolutionMaterials(selectedCard.card).length}枚)
+                  </span>
+                  <span className="text-[11px] bg-purple-600 px-2 py-0.5 rounded-full">
+                    一覧を開く →
+                  </span>
+                </button>
               )}
-
-            {!selectedCard.card.kindanRole && (
-              <div className="pt-2 border-t border-slate-700 space-y-2">
-                <div className="text-[10px] text-slate-400 text-center">
-                  このカードを別の場所へ送る
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
-                  {selectedCard.zone !== 'hand' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'hand')}
-                      className="py-2 bg-slate-700 hover:bg-slate-600 rounded"
-                    >
-                      手札へ
-                    </button>
-                  )}
-                  {selectedCard.zone !== 'battleZone' &&
-                    selectedCard.zone !== 'hand' &&
-                    selectedCard.zone !== 'mana' && (
-                      <button
-                        onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'battleZone')}
-                        className="py-2 bg-amber-600 hover:bg-amber-500 rounded"
-                      >
-                        場へ出す
-                      </button>
-                    )}
-                  {selectedCard.zone !== 'mana' && selectedCard.zone !== 'hand' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'mana')}
-                      className="py-2 bg-lime-700 hover:bg-lime-600 rounded"
-                    >
-                      マナへ
-                    </button>
-                  )}
-                  {selectedCard.zone !== 'graveyard' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'graveyard')}
-                      className="py-2 bg-rose-800 hover:bg-rose-700 rounded"
-                    >
-                      墓地へ
-                    </button>
-                  )}
-                  {selectedCard.zone !== 'shields' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'shields')}
-                      className="py-2 bg-amber-800 hover:bg-amber-700 rounded"
-                    >
-                      シールドへ(裏向き)
-                    </button>
-                  )}
-                  <button
-                    onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'deckTop')}
-                    className="py-2 bg-indigo-800 hover:bg-indigo-700 rounded"
-                  >
-                    山札の上へ
-                  </button>
-                  <button
-                    onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'deckBottom')}
-                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded"
-                  >
-                    山札の下へ
-                  </button>
-                </div>
-
-                <div className="bg-amber-950/50 border border-amber-500/40 rounded-lg p-2 space-y-1.5">
-                  <div className="text-[10px] font-bold text-amber-300 text-center">
-                    🛡️ 表向きシールドとして乗せる（どのシールドの上に乗せるか選択）
-                  </div>
-                  <div className="grid grid-cols-5 gap-1 text-[11px] font-extrabold">
-                    {shieldSlotChoices.map((slot) => (
-                      <button
-                        key={slot}
-                        type="button"
-                        onClick={() =>
-                          moveCard(
-                            selectedCard.card,
-                            selectedCard.zone,
-                            'shieldsFaceUp',
-                            false,
-                            slot
-                          )
-                        }
-                        className="py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded transition"
-                      >
-                        {slot}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
 
             <button
               onClick={() => setSelectedCard(null)}
-              className="w-full py-2 bg-slate-800 rounded text-xs text-slate-300 font-bold"
+              className="w-full py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-bold"
             >
               閉じる
             </button>
@@ -7169,41 +6803,313 @@ const handleAttackDeclare = async (
         </div>
       )}
 
-      {/* ================= 自由進化ビルダー ================= */}
-      {!isSpectator && evolutionBuilder && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center p-3 sm:p-4 z-50">
-          <div className="bg-slate-900 border-2 border-purple-500 rounded-2xl p-4 max-w-3xl w-full max-h-[92vh] flex flex-col space-y-3 shadow-2xl">
-            <div className="flex items-start justify-between gap-2">
+      {/* ================= 進化元（下敷きカード）横スライド＆拡大＆取り出しモーダル ================= */}
+      {evoMaterialsModal && (
+        <div
+          onClick={() => {
+            setEvoMaterialsModal(null);
+            setSelectedEvoModalCard(null);
+          }}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-3 sm:p-4 z-[60]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-purple-400 rounded-2xl p-4 max-w-3xl w-full max-h-[92vh] flex flex-col space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <h3 className="font-bold text-sm sm:text-base text-purple-300">
-                  🧬 「{evolutionBuilder.evolvingCard.name}」の進化元（下に敷くカード）を選択
+                <h3 className="font-extrabold text-sm sm:text-base text-purple-300">
+                  🧬 「{evoMaterialsModal.parentCard.name}」の進化元一覧（
+                  {getEvolutionMaterials(evoMaterialsModal.parentCard).length}枚）
                 </h3>
-                <p className="text-[11px] text-slate-400">
-                  場・マナ・墓地・手札・山札から複数枚（1枚〜何枚でも）選んで下に重ねられます
+                <p className="text-[11px] text-slate-300">
+                  {evoMaterialsModal.isMine
+                    ? 'カードをタップして拡大／各ボタンでバトルゾーン・手札・マナ・墓地へ取り出せます'
+                    : `${evoMaterialsModal.ownerName} の進化元を横スライドで確認できます`}
                 </p>
               </div>
-              <span className="px-2.5 py-1 bg-purple-700 rounded-lg text-xs font-extrabold shrink-0">
-                選択中: {evolutionBuilder.selectedMaterials.length}枚
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEvoMaterialsModal(null);
+                  setSelectedEvoModalCard(null);
+                }}
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold shrink-0"
+              >
+                閉じる
+              </button>
             </div>
 
-            <div className="flex flex-wrap gap-1.5 border-b border-slate-700 pb-2 text-xs font-bold">
+            {selectedEvoModalCard && (
+              <div className="bg-slate-950 border border-purple-400/70 rounded-xl p-3 flex flex-col sm:flex-row items-center gap-3">
+                {selectedEvoModalCard.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={selectedEvoModalCard.imageUrl}
+                    alt={selectedEvoModalCard.name}
+                    className="w-28 h-40 object-contain rounded-lg border border-purple-300/60 bg-slate-900 shrink-0"
+                  />
+                ) : (
+                  <div className="w-28 h-40 bg-slate-800 rounded-lg flex items-center justify-center text-xs font-bold p-2 text-center shrink-0">
+                    {selectedEvoModalCard.name}
+                  </div>
+                )}
+                <div className="flex-1 space-y-2 text-center sm:text-left">
+                  <div className="font-extrabold text-sm text-amber-300">
+                    {selectedEvoModalCard.name}
+                  </div>
+                  {selectedEvoModalCard.text && (
+                    <p className="text-[11px] text-slate-300 line-clamp-3">
+                      {selectedEvoModalCard.text}
+                    </p>
+                  )}
+                  {evoMaterialsModal.isMine && (
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-extrabold pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const target = selectedEvoModalCard;
+                          setSelectedEvoModalCard(null);
+                          await handleExtractUnderCard(
+                            evoMaterialsModal.parentCard,
+                            target,
+                            'battleZone'
+                          );
+                        }}
+                        className="py-1.5 px-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
+                      >
+                        ⚔️ バトルゾーンに出す
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const target = selectedEvoModalCard;
+                          setSelectedEvoModalCard(null);
+                          await handleExtractUnderCard(
+                            evoMaterialsModal.parentCard,
+                            target,
+                            'hand'
+                          );
+                        }}
+                        className="py-1.5 px-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg"
+                      >
+                        ✋ 手札に加える
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const target = selectedEvoModalCard;
+                          setSelectedEvoModalCard(null);
+                          await handleExtractUnderCard(
+                            evoMaterialsModal.parentCard,
+                            target,
+                            'mana'
+                          );
+                        }}
+                        className="py-1.5 px-2 bg-lime-700 hover:bg-lime-600 text-white rounded-lg"
+                      >
+                        💎 マナに置く
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const target = selectedEvoModalCard;
+                          setSelectedEvoModalCard(null);
+                          await handleExtractUnderCard(
+                            evoMaterialsModal.parentCard,
+                            target,
+                            'graveyard'
+                          );
+                        }}
+                        className="py-1.5 px-2 bg-rose-700 hover:bg-rose-600 text-white rounded-lg"
+                      >
+                        🪦 墓地に置く
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto flex gap-3 py-2 items-stretch">
+              {getEvolutionMaterials(evoMaterialsModal.parentCard).map((u, idx) => (
+                <div
+                  key={u.instanceId}
+                  className={`bg-slate-800 border rounded-xl p-2.5 flex flex-col items-center w-36 sm:w-40 shrink-0 space-y-2 transition ${
+                    selectedEvoModalCard?.instanceId === u.instanceId
+                      ? 'border-amber-300 ring-2 ring-amber-400/70'
+                      : 'border-purple-500/50'
+                  }`}
+                >
+                  <span className="text-[10px] font-extrabold text-purple-300">
+                    下敷き {idx + 1} 枚目
+                  </span>
+                  {u.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={u.imageUrl}
+                      alt={u.name}
+                      onClick={() => setSelectedEvoModalCard(u)}
+                      className="cursor-pointer w-28 h-38 object-cover rounded-lg border border-slate-600 hover:scale-105 transition"
+                    />
+                  ) : (
+                    <div
+                      onClick={() => setSelectedEvoModalCard(u)}
+                      className="cursor-pointer w-28 h-38 bg-slate-700 rounded-lg flex items-center justify-center text-xs font-bold p-2 text-center"
+                    >
+                      {u.name}
+                    </div>
+                  )}
+                  <div className="text-[11px] font-bold truncate w-full text-center">
+                    {u.name}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEvoModalCard(u)}
+                    className="w-full py-1 bg-purple-700 hover:bg-purple-600 text-white rounded text-[10px] font-bold"
+                  >
+                    🔍 拡大して見る
+                  </button>
+                  {evoMaterialsModal.isMine && (
+                    <div className="grid grid-cols-2 gap-1 w-full text-[10px] font-extrabold">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleExtractUnderCard(evoMaterialsModal.parentCard, u, 'battleZone')
+                        }
+                        className="py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded"
+                      >
+                        ⚔️ 場に出す
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleExtractUnderCard(evoMaterialsModal.parentCard, u, 'hand')
+                        }
+                        className="py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded"
+                      >
+                        ✋ 手札へ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleExtractUnderCard(evoMaterialsModal.parentCard, u, 'mana')
+                        }
+                        className="py-1 bg-lime-700 hover:bg-lime-600 text-white rounded"
+                      >
+                        💎 マナへ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleExtractUnderCard(evoMaterialsModal.parentCard, u, 'graveyard')
+                        }
+                        className="py-1 bg-rose-700 hover:bg-rose-600 text-white rounded"
+                      >
+                        🪦 墓地へ
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 革命チェンジ先クリーチャー選択モーダル ================= */}
+      {!isSpectator && revolutionChangePending && (
+        <div className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-900 border-2 border-fuchsia-400 rounded-2xl p-4 sm:p-5 max-w-lg w-full space-y-4">
+            <div className="flex justify-between items-center">
+              <div>
+                <h3 className="font-bold text-base text-fuchsia-300">
+                  🔄 革命チェンジ：手札に戻すバトルゾーンのクリーチャーを選択
+                </h3>
+                <p className="text-xs text-slate-400">
+                  登場するカード：<strong>{revolutionChangePending.card.name}</strong>
+                </p>
+              </div>
+              <button
+                onClick={() => setRevolutionChangePending(null)}
+                className="px-3 py-1 bg-slate-700 rounded text-xs"
+              >
+                キャンセル
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[60vh] overflow-y-auto">
+              {normalBattleZone
+                .filter((c) => !isD2FieldCard(c))
+                .map((c) => (
+                  <button
+                    key={c.instanceId}
+                    onClick={() => handleExecuteRevolutionChange(c)}
+                    className={`bg-slate-800 hover:bg-fuchsia-900/80 border border-fuchsia-500/60 rounded-xl p-2 flex flex-col items-center space-y-1.5 transition ${
+                      c.ignored ? 'brightness-50' : ''
+                    }`}
+                  >
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        className="w-16 h-22 object-cover rounded"
+                      />
+                    ) : (
+                      <div className="w-16 h-22 bg-slate-700 rounded flex items-center justify-center text-[10px] p-1 text-center">
+                        {c.name}
+                      </div>
+                    )}
+                    <span className="text-[11px] font-bold truncate w-full text-center">
+                      {c.ignored ? `🌑[無視] ${c.name}` : c.name}
+                    </span>
+                    <span className="text-[10px] text-fuchsia-300 font-extrabold">
+                      これと入れ替える
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 自由選択式 進化ビルダーモーダル ================= */}
+      {!isSpectator && evolutionBuilder && (
+        <div className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-900 border-2 border-purple-400 rounded-2xl p-4 sm:p-5 max-w-2xl w-full max-h-[92vh] flex flex-col space-y-3">
+            <div className="flex justify-between items-start gap-2">
+              <div>
+                <h3 className="font-bold text-base text-purple-300">
+                  🧬 進化元を自由に選択（複数枚OK）
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  進化するカード：
+                  <strong className="text-amber-300">{evolutionBuilder.evolvingCard.name}</strong>
+                </p>
+              </div>
+              <button
+                onClick={() => setEvolutionBuilder(null)}
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
+              >
+                キャンセル
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 border-b border-slate-700 pb-2">
               {(
                 [
-                  { id: 'battleZone', label: `バトルゾーン (${normalBattleZone.length})` },
-                  { id: 'mana', label: `マナ (${mana.length})` },
-                  { id: 'graveyard', label: `墓地 (${graveyard.length})` },
-                  { id: 'hand', label: `手札 (${hand.length})` },
-                  { id: 'deck', label: `山札 (${deck.length})` },
-                ] as { id: EvolutionSourceZone; label: string }[]
+                  { key: 'battleZone', label: `バトルゾーン (${normalBattleZone.length})` },
+                  { key: 'mana', label: `マナ (${mana.length})` },
+                  { key: 'graveyard', label: `墓地 (${graveyard.length})` },
+                  { key: 'hand', label: `手札 (${hand.length})` },
+                  { key: 'deck', label: `山札 (${deck.length})` },
+                ] as { key: EvolutionSourceZone; label: string }[]
               ).map((tab) => (
                 <button
-                  key={tab.id}
-                  onClick={() =>
-                    setEvolutionBuilder({ ...evolutionBuilder, activeTab: tab.id })
-                  }
-                  className={`px-3 py-1.5 rounded-lg transition ${
-                    evolutionBuilder.activeTab === tab.id
+                  key={tab.key}
+                  onClick={() => setEvolutionBuilder({ ...evolutionBuilder, activeTab: tab.key })}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                    evolutionBuilder.activeTab === tab.key
                       ? 'bg-purple-600 text-white'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                   }`}
@@ -7213,626 +7119,337 @@ const handleAttackDeclare = async (
               ))}
             </div>
 
-            {evolutionBuilder.selectedMaterials.length > 0 && (
-              <div className="bg-purple-950/60 border border-purple-500/40 rounded-lg p-2 flex flex-wrap gap-1.5 items-center">
-                <span className="text-[10px] font-bold text-purple-300">下に重ねる順：</span>
-                {evolutionBuilder.selectedMaterials.map((m, idx) => (
-                  <button
-                    key={m.card.instanceId}
-                    onClick={() => toggleEvolutionMaterial(m.card, m.sourceZone)}
-                    className="px-2 py-0.5 bg-purple-700 hover:bg-rose-700 rounded text-[11px] font-bold flex items-center gap-1"
-                  >
-                    <span>
-                      {idx + 1}. {m.card.name}
-                    </span>
-                    <span className="text-[9px] opacity-80">✕</span>
-                  </button>
-                ))}
+            <div className="bg-slate-950/80 border border-purple-500/40 rounded-xl p-2.5 space-y-1.5">
+              <div className="text-[11px] font-bold text-purple-200">
+                選択中の進化元（{evolutionBuilder.selectedMaterials.length}枚）：
               </div>
-            )}
-
-            <div className="overflow-y-auto grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 py-1 flex-1">
-              {getEvolutionCandidates()
-                .filter((c) => !c.kindanRole)
-                .map((c) => {
-                  const isSelected = evolutionBuilder.selectedMaterials.some(
-                    (m) => m.card.instanceId === c.instanceId
-                  );
-                  return (
-                    <div
-                      key={c.instanceId}
-                      onClick={() => toggleEvolutionMaterial(c, evolutionBuilder.activeTab)}
-                      className={`cursor-pointer rounded-xl p-2 border-2 flex flex-col items-center space-y-1 transition ${
-                        isSelected
-                          ? 'bg-purple-900/70 border-purple-400 scale-[1.02]'
-                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
-                      }`}
+              {evolutionBuilder.selectedMaterials.length === 0 ? (
+                <div className="text-xs text-slate-500">
+                  下のカードをタップして進化元を選んでください（複数選択可）
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {evolutionBuilder.selectedMaterials.map((m, idx) => (
+                    <button
+                      key={m.card.instanceId}
+                      onClick={() => toggleEvolutionMaterial(m.card, m.sourceZone)}
+                      className="px-2.5 py-1 bg-purple-700 hover:bg-purple-600 rounded-lg text-xs font-bold flex items-center gap-1"
                     >
-                      {c.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={c.imageUrl}
-                          alt={c.name}
-                          className="w-20 h-28 object-cover rounded border border-slate-600"
-                        />
-                      ) : (
-                        <div className="w-20 h-28 bg-slate-700 rounded flex items-center justify-center text-xs text-center p-1">
-                          {c.name}
-                        </div>
-                      )}
-                      <div className="text-[11px] font-bold text-center truncate w-full">{c.name}</div>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                          isSelected ? 'bg-purple-500 text-white' : 'bg-slate-700 text-slate-300'
-                        }`}
-                      >
-                        {isSelected ? '✓ 選択中' : '選択する'}
+                      <span>
+                        {idx + 1}. {m.card.name}
                       </span>
-                    </div>
-                  );
-                })}
-              {getEvolutionCandidates().filter((c) => !c.kindanRole).length === 0 && (
-                <p className="col-span-full text-center text-xs text-slate-400 py-8">
-                  このゾーンに選択できるカードがありません
-                </p>
+                      <span className="text-[10px] text-purple-200">✕</span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
 
-            <div className="flex gap-2 pt-2 border-t border-slate-700">
-              <button
-                onClick={() => setEvolutionBuilder(null)}
-                className="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs font-bold"
-              >
-                キャンセル
-              </button>
-              <button
-                onClick={handleConfirmFreeEvolution}
-                disabled={evolutionBuilder.selectedMaterials.length === 0 || isEvolvingBusy}
-                className="flex-[2] py-2.5 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-800 disabled:text-slate-500 rounded-xl text-xs sm:text-sm font-extrabold"
-              >
-                🧬 選んだ {evolutionBuilder.selectedMaterials.length} 枚の上に進化して場に出す！
-              </button>
+            <div className="overflow-y-auto grid grid-cols-3 sm:grid-cols-4 gap-2.5 py-1 flex-1">
+              {getEvolutionCandidates().map((c) => {
+                const pickedIndex = evolutionBuilder.selectedMaterials.findIndex(
+                  (m) => m.card.instanceId === c.instanceId
+                );
+                const isPicked = pickedIndex !== -1;
+                return (
+                  <button
+                    key={c.instanceId}
+                    onClick={() => toggleEvolutionMaterial(c, evolutionBuilder.activeTab)}
+                    className={`relative rounded-xl p-2 border flex flex-col items-center space-y-1 transition ${
+                      isPicked
+                        ? 'bg-purple-900/80 border-amber-300 ring-2 ring-amber-400'
+                        : 'bg-slate-800 border-slate-700 hover:bg-slate-700'
+                    }`}
+                  >
+                    {isPicked && (
+                      <span className="absolute top-1 right-1 bg-amber-400 text-slate-950 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full">
+                        {pickedIndex + 1}番目
+                      </span>
+                    )}
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        className="w-16 h-22 object-cover rounded"
+                      />
+                    ) : (
+                      <div className="w-16 h-22 bg-slate-700 rounded flex items-center justify-center text-[10px] p-1 text-center">
+                        {c.name}
+                      </div>
+                    )}
+                    <span className="text-[10px] font-bold truncate w-full text-center">
+                      {c.name}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          </div>
-        </div>
-      )}
 
-      {/* ================= 革命チェンジ 対象選択モーダル ================= */}
-      {!isSpectator && revolutionChangePending && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-800 border-2 border-fuchsia-500 rounded-xl p-4 max-w-md w-full space-y-3">
-            <h3 className="font-bold text-sm text-white">
-              🔄 「{revolutionChangePending.card.name}」と革命チェンジする場のキャラを選択（手札に戻ります）
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              {normalBattleZone.map((c) => (
-                <button
-                  key={c.instanceId}
-                  onClick={() => handleExecuteRevolutionChange(c)}
-                  className="p-2 rounded text-xs font-bold flex items-center gap-2 bg-fuchsia-700 hover:bg-fuchsia-600"
-                >
-                  {c.imageUrl && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={c.imageUrl}
-                      alt={c.name}
-                      className="w-8 h-11 object-cover rounded shrink-0"
-                    />
-                  )}
-                  <span className="truncate">{c.name}</span>
-                </button>
-              ))}
-              {normalBattleZone.length === 0 && (
-                <p className="text-xs text-slate-400 col-span-2 py-3 text-center">
-                  バトルゾーンにキャラがいません
-                </p>
-              )}
-            </div>
             <button
-              onClick={() => setRevolutionChangePending(null)}
-              className="w-full py-2 bg-slate-700 rounded text-xs font-bold"
+              onClick={handleConfirmFreeEvolution}
+              disabled={evolutionBuilder.selectedMaterials.length === 0 || isEvolvingBusy}
+              className="w-full py-3 bg-gradient-to-r from-purple-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400 text-white font-extrabold rounded-xl text-sm shadow-lg"
             >
-              キャンセル
+              {isEvolvingBusy
+                ? '進化処理中...'
+                : `🧬 選択した ${evolutionBuilder.selectedMaterials.length} 枚を進化元にして進化する！`}
             </button>
           </div>
         </div>
       )}
 
-      {/* ================= 山札全確認モーダル（全画面・特大横スライドUI） ================= */}
+      {/* ================= 山札全確認モーダル（横並びスライド＋タップで全ゾーン移動） ================= */}
       {!isSpectator && deckSearchOpen && (
         <div
           onClick={() => {
             setDeckSearchOpen(false);
             setSelectedDeckCard(null);
           }}
-          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-amber-400/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+            className="bg-slate-900 border border-slate-600 rounded-2xl p-4 sm:p-5 max-w-4xl w-full max-h-[90vh] flex flex-col space-y-3"
           >
-            {/* ヘッダー */}
-            <div className="flex justify-between items-center shrink-0">
-              <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-amber-300">
-                  📚 山札の中身 ({deck.length}枚)
-                </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップすると送り先ボタンが出ます
-                </p>
-              </div>
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base text-amber-400">
+                山札の中身 ({deck.length}枚) - 横にスライドしてカードをタップすると移動できます
+              </h3>
               <button
                 onClick={() => {
                   setDeckSearchOpen(false);
                   setSelectedDeckCard(null);
                 }}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
               >
                 閉じる
               </button>
             </div>
 
-            {/* 特大カード横スライド一覧 */}
-            {deck.length === 0 ? (
-              <p className="text-sm text-slate-400 my-auto text-center">山札にカードはありません</p>
-            ) : (
-              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
-                {deck.map((c) => {
-                  const isPicked = selectedDeckCard?.instanceId === c.instanceId;
-                  return (
-                    <div
-                      key={c.instanceId}
-                      onClick={() =>
-                        setSelectedDeckCard((prev) =>
-                          prev?.instanceId === c.instanceId ? null : c
-                        )
-                      }
-                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
-                        isPicked
-                          ? 'bg-amber-900/60 border-amber-400 ring-4 ring-amber-400/50 scale-[1.02]'
-                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
-                      }`}
-                    >
-                      {c.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={c.imageUrl}
-                          alt={c.name}
-                          className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
-                        />
-                      ) : (
-                        <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
-                          {c.name}
-                        </div>
-                      )}
-                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {c.name}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* 選択したカードの送り先バー */}
             {selectedDeckCard && (
-              <div className="bg-slate-950 border-2 border-amber-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
+              <div className="bg-slate-800 border-2 border-amber-400 rounded-xl p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
-                    選択中：「{selectedDeckCard.name}」
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setInspectCard({
-                        card: selectedDeckCard,
-                        ownerName: me?.name || '自分',
-                      })
-                    }
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
-                  >
-                    🔍 さらに拡大
-                  </button>
-                </div>
-                <div className="grid grid-cols-5 gap-1.5 text-xs font-extrabold">
-                  <button
-                    onClick={async () => {
-                      const target = selectedDeckCard;
-                      setSelectedDeckCard(null);
-                      await handleMoveFromDeckSearch(target, 'hand');
-                    }}
-                    className="py-2.5 bg-sky-600 hover:bg-sky-500 rounded-lg"
-                  >
-                    手札へ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedDeckCard;
-                      setSelectedDeckCard(null);
-                      await handleMoveFromDeckSearch(target, 'battleZone');
-                    }}
-                    className="py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
-                  >
-                    場に出す
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedDeckCard;
-                      setSelectedDeckCard(null);
-                      await handleMoveFromDeckSearch(target, 'mana');
-                    }}
-                    className="py-2.5 bg-lime-700 hover:bg-lime-600 rounded-lg"
-                  >
-                    マナへ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedDeckCard;
-                      setSelectedDeckCard(null);
-                      await handleMoveFromDeckSearch(target, 'graveyard');
-                    }}
-                    className="py-2.5 bg-rose-800 hover:bg-rose-700 rounded-lg"
-                  >
-                    墓地へ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedDeckCard;
-                      setSelectedDeckCard(null);
-                      await handleMoveFromDeckSearch(target, 'shields');
-                    }}
-                    className="py-2.5 bg-amber-800 hover:bg-amber-700 rounded-lg"
-                  >
-                    盾へ(裏)
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ================= 自分のマナ一覧モーダル（全画面・特大横スライドUI） ================= */}
-      {!isSpectator && manaListOpen && (
-        <div
-          onClick={() => {
-            setManaListOpen(false);
-            setSelectedManaCard(null);
-          }}
-          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-lime-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
-          >
-            {/* ヘッダー */}
-            <div className="flex justify-between items-center shrink-0">
-              <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-lime-300">
-                  {me?.name || '自分'}のマナ ({mana.length}枚 / 使用可能 {untappedManaCount}枚)
-                </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップすると操作ボタンが出ます
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setManaListOpen(false);
-                  setSelectedManaCard(null);
-                }}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
-              >
-                閉じる
-              </button>
-            </div>
-
-            {/* 特大カード横スライド一覧 */}
-            {mana.length === 0 ? (
-              <p className="text-sm text-slate-400 my-auto text-center">マナにカードはありません</p>
-            ) : (
-              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
-                {mana.map((c) => {
-                  const isPicked = selectedManaCard?.instanceId === c.instanceId;
-                  return (
-                    <div
-                      key={c.instanceId}
-                      onClick={() =>
-                        setSelectedManaCard((prev) =>
-                          prev?.instanceId === c.instanceId ? null : c
-                        )
-                      }
-                      className={`relative cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
-                        isPicked
-                          ? 'bg-lime-900/60 border-lime-400 ring-4 ring-lime-400/50 scale-[1.02]'
-                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
-                      }`}
-                    >
-                      <div className="relative w-full flex-1 min-h-0 flex items-center justify-center">
-                        {c.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={c.imageUrl}
-                            alt={c.name}
-                            className={`w-full h-full object-contain rounded-xl bg-slate-950 ${
-                              c.tapped ? 'opacity-55' : ''
-                            }`}
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
-                            {c.name}
-                          </div>
-                        )}
-                        {c.tapped && (
-                          <span className="absolute top-2 right-2 bg-black/85 border border-amber-400 text-amber-300 text-xs font-extrabold px-2 py-0.5 rounded-md shadow">
-                            タップ中
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {c.name}
-                      </span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedDeckCard.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={selectedDeckCard.imageUrl}
+                        alt={selectedDeckCard.name}
+                        className="w-12 h-16 object-cover rounded border border-slate-500 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-amber-300 font-bold">選択中の山札カード</div>
+                      <div className="text-sm font-extrabold truncate">{selectedDeckCard.name}</div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* 選択したカードの操作バー */}
-            {selectedManaCard && (
-              <div className="bg-slate-950 border-2 border-lime-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs sm:text-sm font-extrabold text-lime-300 truncate">
-                    選択中：「{selectedManaCard.name}」
-                  </span>
+                  </div>
                   <button
-                    type="button"
-                    onClick={() =>
-                      setInspectCard({
-                        card: selectedManaCard,
-                        ownerName: me?.name || '自分',
-                      })
-                    }
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                    onClick={() => setSelectedDeckCard(null)}
+                    className="px-2.5 py-1 bg-slate-700 rounded text-xs shrink-0"
                   >
-                    🔍 さらに拡大
+                    選択解除
                   </button>
                 </div>
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-xs font-extrabold">
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      await moveCard(target, 'mana', 'battleZone');
-                    }}
-                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg col-span-2 sm:col-span-2"
-                  >
-                    場に出す（召喚）
-                  </button>
-                  <button
-                    onClick={() => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      setEvolutionBuilder({
-                        evolvingCard: target,
-                        fromZone: 'mana',
-                        activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'mana',
-                        selectedMaterials: [],
-                      });
-                    }}
-                    className="py-2 bg-purple-600 hover:bg-purple-500 rounded-lg"
-                  >
-                    🧬 進化
-                  </button>
-                  <button
-                    onClick={() => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      setRevolutionChangePending({
-                        card: target,
-                        fromZone: 'mana',
-                      });
-                    }}
-                    className="py-2 bg-fuchsia-600 hover:bg-fuchsia-500 rounded-lg"
-                  >
-                    🔄 チェンジ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      await toggleTap(target, 'mana');
-                      setSelectedManaCard({ ...target, tapped: !target.tapped });
-                    }}
-                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
-                  >
-                    {selectedManaCard.tapped ? '起こす' : 'タップ'}
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      await moveCard(target, 'mana', 'hand');
-                    }}
-                    className="py-2 bg-slate-700 hover:bg-slate-600 rounded-lg"
-                  >
-                    手札へ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      await moveCard(target, 'mana', 'graveyard');
-                    }}
-                    className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
-                  >
-                    墓地へ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      await moveCard(target, 'mana', 'shields');
-                    }}
-                    className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
-                  >
-                    盾へ(裏)
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      await moveCard(target, 'mana', 'deckTop');
-                    }}
-                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
-                  >
-                    山札の上へ
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const target = selectedManaCard;
-                      setManaListOpen(false);
-                      setSelectedManaCard(null);
-                      await moveCard(target, 'mana', 'deckBottom');
-                    }}
-                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
-                  >
-                    山札の下へ
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
-      {/* ================= 自分の墓地（全画面・特大横スライドUI） ================= */}
-      {graveSearchOpen && (
-        <div
-          onClick={() => {
-            setGraveSearchOpen(false);
-            setSelectedGraveCard(null);
-          }}
-          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-rose-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
-          >
-            {/* ヘッダー */}
-            <div className="flex justify-between items-center shrink-0">
-              <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-rose-300">
-                  {me?.name || '自分'}の墓地 ({graveyard.length}枚)
-                </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップすると操作ボタンが出ます
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setGraveSearchOpen(false);
-                  setSelectedGraveCard(null);
-                }}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
-              >
-                閉じる
-              </button>
-            </div>
-
-            {/* 特大カード横スライド一覧 */}
-            {graveyard.length === 0 ? (
-              <p className="text-sm text-slate-400 my-auto text-center">墓地にカードはありません</p>
-            ) : (
-              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
-                {graveyard.map((c) => {
-                  const isPicked = selectedGraveCard?.instanceId === c.instanceId;
-                  return (
-                    <div
-                      key={c.instanceId}
-                      onClick={() =>
-                        setSelectedGraveCard((prev) =>
-                          prev?.instanceId === c.instanceId ? null : c
-                        )
-                      }
-                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
-                        isPicked
-                          ? 'bg-amber-900/60 border-amber-400 ring-4 ring-amber-400/50 scale-[1.02]'
-                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
-                      }`}
-                    >
-                      {c.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={c.imageUrl}
-                          alt={c.name}
-                          className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
-                        />
-                      ) : (
-                        <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
-                          {c.name}
-                        </div>
-                      )}
-                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {c.name}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* 選択したカードの操作バー */}
-            {!isSpectator && selectedGraveCard && (
-              <div className="bg-slate-950 border-2 border-amber-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
-                    選択中：「{selectedGraveCard.name}」
-                  </span>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-extrabold">
                   <button
-                    type="button"
-                    onClick={() =>
-                      setInspectCard({
-                        card: selectedGraveCard,
-                        ownerName: me?.name || '自分',
-                      })
-                    }
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                    onClick={async () => {
+                      const c = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      setDeckSearchOpen(false);
+                      await handleMoveFromDeckSearch(c, 'hand');
+                    }}
+                    className="py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg"
                   >
-                    🔍 さらに拡大
-                  </button>
-                </div>
-                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 text-xs font-extrabold">
-                  <button
-                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'hand')}
-                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
-                  >
-                    手札へ
+                    手札に加える
                   </button>
                   <button
-                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'battleZone')}
+                    onClick={async () => {
+                      const c = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      setDeckSearchOpen(false);
+                      await handleMoveFromDeckSearch(c, 'battleZone');
+                    }}
                     className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
                   >
                     場に出す
                   </button>
                   <button
-                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'mana')}
+                    onClick={async () => {
+                      const c = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      setDeckSearchOpen(false);
+                      await handleMoveFromDeckSearch(c, 'mana');
+                    }}
                     className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
                   >
-                    マナへ
+                    マナに置く
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const c = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      setDeckSearchOpen(false);
+                      await handleMoveFromDeckSearch(c, 'graveyard');
+                    }}
+                    className="py-2 bg-rose-700 hover:bg-rose-600 rounded-lg"
+                  >
+                    墓地に置く
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const c = selectedDeckCard;
+                      setSelectedDeckCard(null);
+                      setDeckSearchOpen(false);
+                      await handleMoveFromDeckSearch(c, 'shields');
+                    }}
+                    className="py-2 bg-amber-700 hover:bg-amber-600 rounded-lg"
+                  >
+                    シールドに置く
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSendToSuperDimension(selectedDeckCard, 'deck')}
+                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded-lg"
+                  >
+                    🌌 超次元へ送る
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto flex gap-3 py-2 items-center">
+              {deck.map((c, idx) => {
+                const isPicked = selectedDeckCard?.instanceId === c.instanceId;
+                return (
+                  <div
+                    key={c.instanceId}
+                    onClick={() => setSelectedDeckCard(isPicked ? null : c)}
+                    className={`cursor-pointer rounded-xl p-2 flex flex-col items-center w-28 sm:w-32 shrink-0 border transition ${
+                      isPicked
+                        ? 'bg-amber-950/80 border-amber-300 ring-2 ring-amber-400'
+                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70'
+                    }`}
+                  >
+                    <span className="text-[10px] text-slate-400 font-bold mb-1">#{idx + 1}</span>
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        className="w-24 h-34 object-cover rounded mb-1.5"
+                      />
+                    ) : (
+                      <div className="w-24 h-34 bg-slate-700 rounded mb-1.5 flex items-center justify-center text-xs p-1 text-center">
+                        {c.name}
+                      </div>
+                    )}
+                    <div className="text-[11px] font-bold truncate w-full text-center">{c.name}</div>
+                    <span className="mt-1 text-[10px] text-amber-300 font-bold">
+                      {isPicked ? '✓ 選択中' : 'タップで移動'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 自分の墓地横並び一覧モーダル ================= */}
+      {!isSpectator && graveSearchOpen && (
+        <div
+          onClick={() => {
+            setGraveSearchOpen(false);
+            setSelectedGraveCard(null);
+          }}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-emerald-500/70 rounded-2xl p-4 sm:p-5 max-w-4xl w-full max-h-[90vh] flex flex-col space-y-3"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base text-emerald-300">
+                🪦 自分の墓地 ({graveyard.length}枚) - 横にスライドしてカードをタップすると操作できます
+              </h3>
+              <button
+                onClick={() => {
+                  setGraveSearchOpen(false);
+                  setSelectedGraveCard(null);
+                }}
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
+              >
+                閉じる
+              </button>
+            </div>
+
+            {selectedGraveCard && (
+              <div className="bg-slate-800 border-2 border-emerald-400 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedGraveCard.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={selectedGraveCard.imageUrl}
+                        alt={selectedGraveCard.name}
+                        className="w-12 h-16 object-cover rounded border border-slate-500 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-emerald-300 font-bold">選択中の墓地カード</div>
+                      <div className="text-sm font-extrabold truncate">{selectedGraveCard.name}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() =>
+                        setInspectCard({ card: selectedGraveCard, ownerName: me?.name || '自分' })
+                      }
+                      className="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 rounded text-xs font-bold"
+                    >
+                      🔍 拡大
+                    </button>
+                    <button
+                      onClick={() => setSelectedGraveCard(null)}
+                      className="px-2.5 py-1 bg-slate-700 rounded text-xs"
+                    >
+                      選択解除
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-extrabold">
+                  <button
+                    onClick={async () => {
+                      const c = selectedGraveCard;
+                      setSelectedGraveCard(null);
+                      setGraveSearchOpen(false);
+                      await moveCard(c, 'graveyard', 'hand');
+                    }}
+                    className="py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg"
+                  >
+                    手札に回収
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const c = selectedGraveCard;
+                      setSelectedGraveCard(null);
+                      setGraveSearchOpen(false);
+                      await moveCard(c, 'graveyard', 'battleZone');
+                    }}
+                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
+                  >
+                    墓地から場に出す
                   </button>
                   <button
                     onClick={() => {
-                      const target = selectedGraveCard;
-                      setGraveSearchOpen(false);
+                      const c = selectedGraveCard;
                       setSelectedGraveCard(null);
+                      setGraveSearchOpen(false);
                       setEvolutionBuilder({
-                        evolvingCard: target,
+                        evolvingCard: c,
                         fromZone: 'graveyard',
                         activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'graveyard',
                         selectedMaterials: [],
@@ -7840,84 +7457,137 @@ const handleAttackDeclare = async (
                     }}
                     className="py-2 bg-purple-600 hover:bg-purple-500 rounded-lg"
                   >
-                    🧬 進化
+                    🧬 墓地から進化
                   </button>
                   <button
-                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'shields')}
-                    className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
+                    onClick={async () => {
+                      const c = selectedGraveCard;
+                      setSelectedGraveCard(null);
+                      setGraveSearchOpen(false);
+                      await moveCard(c, 'graveyard', 'mana');
+                    }}
+                    className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
                   >
-                    盾へ(裏)
+                    マナに置く
                   </button>
                   <button
-                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'deckTop')}
+                    onClick={async () => {
+                      const c = selectedGraveCard;
+                      setSelectedGraveCard(null);
+                      setGraveSearchOpen(false);
+                      await moveCard(c, 'graveyard', 'deckBottom');
+                    }}
                     className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
                   >
-                    山札の上
+                    山札の下に戻す
                   </button>
                   <button
-                    onClick={() => moveCard(selectedGraveCard, 'graveyard', 'deckBottom')}
-                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
+                    type="button"
+                    onClick={() => handleSendToSuperDimension(selectedGraveCard, 'graveyard')}
+                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded-lg"
                   >
-                    山札の下
+                    🌌 超次元へ送る
                   </button>
                 </div>
+              </div>
+            )}
+
+            {graveyard.length === 0 ? (
+              <p className="text-xs text-slate-400 py-8 text-center">墓地にカードはありません</p>
+            ) : (
+              <div className="overflow-x-auto flex gap-3 py-2 items-center">
+                {graveyard.map((c, idx) => {
+                  const isPicked = selectedGraveCard?.instanceId === c.instanceId;
+                  return (
+                    <div
+                      key={c.instanceId}
+                      onClick={() => setSelectedGraveCard(isPicked ? null : c)}
+                      className={`cursor-pointer rounded-xl p-2 flex flex-col items-center w-28 sm:w-32 shrink-0 border transition ${
+                        isPicked
+                          ? 'bg-emerald-950/80 border-emerald-300 ring-2 ring-emerald-400'
+                          : 'bg-slate-800 border-slate-700 hover:border-emerald-400/70'
+                      }`}
+                    >
+                      <span className="text-[10px] text-slate-400 font-bold mb-1">
+                        {idx === graveyard.length - 1 ? '★最新' : `#${idx + 1}`}
+                      </span>
+                      {c.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={c.imageUrl}
+                          alt={c.name}
+                          className="w-24 h-34 object-cover rounded mb-1.5"
+                        />
+                      ) : (
+                        <div className="w-24 h-34 bg-slate-700 rounded mb-1.5 flex items-center justify-center text-xs p-1 text-center">
+                          {c.name}
+                        </div>
+                      )}
+                      <div className="text-[11px] font-bold truncate w-full text-center">
+                        {c.name}
+                      </div>
+                      <span className="mt-1 text-[10px] text-emerald-300 font-bold">
+                        {isPicked ? '✓ 選択中' : 'タップで移動'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* ================= 相手（プレイヤー1）の墓地確認モーダル（全画面・特大横スライドUI） ================= */}
+      {/* ================= 相手の墓地横並び閲覧モーダル ================= */}
       {oppGraveViewOpen && opponent && (
         <div
           onClick={() => setOppGraveViewOpen(false)}
-          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-rose-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+            className="bg-slate-900 border border-rose-500/60 rounded-2xl p-4 sm:p-5 max-w-3xl w-full max-h-[88vh] flex flex-col space-y-3"
           >
-            <div className="flex justify-between items-center shrink-0">
-              <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-rose-300">
-                  {opponent.name}の墓地 ({oppGraveyard.length}枚)
-                </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップでさらに拡大表示
-                </p>
-              </div>
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base text-rose-300">
+                🪦 {opponent.name} の墓地 ({oppGraveyard.length}枚) - 横にスライドして確認できます
+              </h3>
               <button
                 onClick={() => setOppGraveViewOpen(false)}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
               >
                 閉じる
               </button>
             </div>
             {oppGraveyard.length === 0 ? (
-              <p className="text-sm text-slate-400 my-auto text-center">墓地にカードはありません</p>
+              <p className="text-xs text-slate-400 py-8 text-center">相手の墓地にカードはありません</p>
             ) : (
-              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
-                {oppGraveyard.map((c) => (
+              <div className="overflow-x-auto flex gap-3 py-2 items-center">
+                {oppGraveyard.map((c, idx) => (
                   <div
                     key={c.instanceId}
-                    onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
-                    className="cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-amber-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[50vh] sm:max-h-[54vh] aspect-[5/7] shrink-0 transition"
+                    onClick={() => {
+                      setOppGraveViewOpen(false);
+                      setInspectCard({ card: c, ownerName: opponent.name });
+                    }}
+                    className="cursor-pointer bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl p-2 flex flex-col items-center w-28 sm:w-32 shrink-0 transition"
                   >
+                    <span className="text-[10px] text-slate-400 font-bold mb-1">
+                      {idx === oppGraveyard.length - 1 ? '★最新' : `#${idx + 1}`}
+                    </span>
                     {c.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={c.imageUrl}
                         alt={c.name}
-                        className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
+                        className="w-24 h-34 object-cover rounded mb-1.5"
                       />
                     ) : (
-                      <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
+                      <div className="w-24 h-34 bg-slate-700 rounded mb-1.5 flex items-center justify-center text-xs p-1 text-center">
                         {c.name}
                       </div>
                     )}
-                    <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                      {c.name}
-                    </span>
+                    <div className="text-[11px] font-bold truncate w-full text-center">{c.name}</div>
                   </div>
                 ))}
               </div>
@@ -7926,1003 +7596,721 @@ const handleAttackDeclare = async (
         </div>
       )}
 
-      {/* ================= 自分の超次元ゾーンモーダル（全画面・特大横スライドUI） ================= */}
+      {/* ================= マナゾーン拡大・場に出す・進化モーダル ================= */}
+      {!isSpectator && manaListOpen && (
+        <div
+          onClick={() => {
+            setManaListOpen(false);
+            setSelectedManaCard(null);
+          }}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-lime-500/70 rounded-2xl p-4 sm:p-5 max-w-3xl w-full max-h-[90vh] flex flex-col space-y-3"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base text-lime-300">
+                マナゾーン ({mana.length}枚) - タップして場に出す・進化・タップ切替を選択
+              </h3>
+              <button
+                onClick={() => {
+                  setManaListOpen(false);
+                  setSelectedManaCard(null);
+                }}
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
+              >
+                閉じる
+              </button>
+            </div>
+
+            {selectedManaCard && (
+              <div className="bg-slate-800 border-2 border-lime-400 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedManaCard.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={selectedManaCard.imageUrl}
+                        alt={selectedManaCard.name}
+                        className="w-12 h-16 object-cover rounded border border-slate-500 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-lime-300 font-bold">選択中のマナカード</div>
+                      <div className="text-sm font-extrabold truncate">{selectedManaCard.name}</div>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setSelectedManaCard(null)}
+                    className="px-2.5 py-1 bg-slate-700 rounded text-xs shrink-0"
+                  >
+                    選択解除
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-extrabold">
+                  <button
+                    onClick={async () => {
+                      const c = selectedManaCard;
+                      setSelectedManaCard(null);
+                      setManaListOpen(false);
+                      await moveCard(c, 'mana', 'battleZone');
+                    }}
+                    className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
+                  >
+                    マナから場に出す
+                  </button>
+                  <button
+                    onClick={() => {
+                      const c = selectedManaCard;
+                      setSelectedManaCard(null);
+                      setManaListOpen(false);
+                      setEvolutionBuilder({
+                        evolvingCard: c,
+                        fromZone: 'mana',
+                        activeTab: normalBattleZone.length > 0 ? 'battleZone' : 'mana',
+                        selectedMaterials: [],
+                      });
+                    }}
+                    className="py-2 bg-purple-600 hover:bg-purple-500 rounded-lg"
+                  >
+                    🧬 マナから進化
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const c = selectedManaCard;
+                      setSelectedManaCard(null);
+                      await toggleTap(c, 'mana');
+                    }}
+                    className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
+                  >
+                    {selectedManaCard.tapped ? 'アンタップする' : 'タップする'}
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const c = selectedManaCard;
+                      setSelectedManaCard(null);
+                      setManaListOpen(false);
+                      await moveCard(c, 'mana', 'hand');
+                    }}
+                    className="py-2 bg-emerald-700 hover:bg-emerald-600 rounded-lg"
+                  >
+                    手札に回収
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const c = selectedManaCard;
+                      setSelectedManaCard(null);
+                      setManaListOpen(false);
+                      await moveCard(c, 'mana', 'graveyard');
+                    }}
+                    className="py-2 bg-rose-700 hover:bg-rose-600 rounded-lg"
+                  >
+                    墓地に置く
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSendToSuperDimension(selectedManaCard, 'mana')}
+                    className="py-2 bg-purple-900 hover:bg-purple-800 border border-purple-400/60 text-purple-100 rounded-lg"
+                  >
+                    🌌 超次元へ送る
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-y-auto grid grid-cols-3 sm:grid-cols-5 gap-2.5 py-1">
+              {mana.map((c) => {
+                const isPicked = selectedManaCard?.instanceId === c.instanceId;
+                return (
+                  <div
+                    key={c.instanceId}
+                    onClick={() => setSelectedManaCard(isPicked ? null : c)}
+                    className={`cursor-pointer rounded-xl p-2 flex flex-col items-center border transition ${
+                      isPicked
+                        ? 'bg-lime-950/90 border-lime-300 ring-2 ring-lime-400'
+                        : 'bg-slate-800 border-slate-700 hover:border-lime-400/70'
+                    }`}
+                  >
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        className={`w-16 h-22 object-cover rounded mb-1 ${
+                          c.tapped ? 'rotate-90 my-2 opacity-80' : ''
+                        }`}
+                      />
+                    ) : (
+                      <div className="w-16 h-22 bg-slate-700 rounded mb-1 flex items-center justify-center text-[10px] p-1 text-center">
+                        {c.name}
+                      </div>
+                    )}
+                    <div className="text-[10px] font-bold truncate w-full text-center">{c.name}</div>
+                    <span className="text-[9px] text-lime-300 mt-0.5">
+                      {c.tapped ? 'タップ中' : 'アンタップ'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 自分の超次元ゾーンモーダル ================= */}
       {!isSpectator && sdOpen && (
         <div
           onClick={() => {
             setSdOpen(false);
             setSelectedSdCard(null);
           }}
-          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-purple-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+            className="bg-slate-900 border-2 border-purple-400 rounded-2xl p-4 sm:p-5 max-w-3xl w-full max-h-[90vh] flex flex-col space-y-3 shadow-2xl"
           >
-            {/* ヘッダー */}
-            <div className="flex justify-between items-center shrink-0">
+            <div className="flex justify-between items-center">
               <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-purple-300">
-                  🌌 {me?.name || '自分'}の超次元ゾーン ({superDimension.length}枚)
+                <h3 className="font-extrabold text-base text-purple-300">
+                  🌌 超次元ゾーン ({superDimension.length}枚)
                 </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップするとバトルゾーンに出す・他ゾーンへ送るボタンが出ます
+                <p className="text-[11px] text-slate-300">
+                  カードをタップして「バトルゾーンに出す」または「ウェポン装備」を選んでください
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => {
                   setSdOpen(false);
                   setSelectedSdCard(null);
                 }}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
               >
                 閉じる
               </button>
             </div>
 
-            {/* 特大カード横スライド一覧 */}
+            {selectedSdCard && (
+              <div className="bg-slate-800 border-2 border-purple-400 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedSdCard.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={selectedSdCard.imageUrl}
+                        alt={selectedSdCard.name}
+                        className="w-12 h-16 object-cover rounded border border-purple-300/60 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-purple-300 font-bold">選択中の超次元カード</div>
+                      <div className="text-sm font-extrabold truncate">{selectedSdCard.name}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInspectCard({
+                          card: selectedSdCard,
+                          ownerName: me?.name || '自分',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 rounded text-xs font-bold"
+                    >
+                      🔍 拡大
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSdCard(null)}
+                      className="px-2.5 py-1 bg-slate-700 rounded text-xs"
+                    >
+                      選択解除
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
+                    className="py-2.5 bg-gradient-to-r from-purple-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl shadow"
+                  >
+                    ⚔️ バトルゾーンに出す
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedSdCard;
+                      setSelectedSdCard(null);
+                      setEquippingWeapon({ card: target });
+                    }}
+                    className="py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl border border-cyan-300 shadow"
+                  >
+                    ⚔️ クリーチャーに装備させる
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-slate-700 space-y-1.5">
+                  <div className="text-[10px] font-bold text-slate-400">
+                    超次元ゾーンから他のゾーンへ移動：
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => handleMoveFromSuperDimension(selectedSdCard, 'hand')}
+                      className="py-1.5 bg-emerald-700 hover:bg-emerald-600 rounded-lg"
+                    >
+                      手札へ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveFromSuperDimension(selectedSdCard, 'mana')}
+                      className="py-1.5 bg-lime-700 hover:bg-lime-600 rounded-lg"
+                    >
+                      マナへ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveFromSuperDimension(selectedSdCard, 'graveyard')}
+                      className="py-1.5 bg-rose-800 hover:bg-rose-700 rounded-lg"
+                    >
+                      墓地へ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveFromSuperDimension(selectedSdCard, 'shields')}
+                      className="py-1.5 bg-amber-700 hover:bg-amber-600 rounded-lg"
+                    >
+                      シールドへ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveFromSuperDimension(selectedSdCard, 'deckTop')}
+                      className="py-1.5 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
+                    >
+                      山札上へ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveFromSuperDimension(selectedSdCard, 'deckBottom')}
+                      className="py-1.5 bg-indigo-800 hover:bg-indigo-700 rounded-lg"
+                    >
+                      山札下へ
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {superDimension.length === 0 ? (
-              <p className="text-sm text-slate-400 my-auto text-center">
-                超次元ゾーンにカードはありません（デッキ編集画面または各カードメニューから追加できます）
+              <p className="text-xs text-slate-400 py-8 text-center">
+                超次元ゾーンにカードがありません
               </p>
             ) : (
-              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto flex gap-3 py-2 items-center">
                 {superDimension.map((c) => {
                   const isPicked = selectedSdCard?.instanceId === c.instanceId;
-                  const disp = getEffectiveCardDisplay(c);
                   return (
                     <div
                       key={c.instanceId}
-                      onClick={() =>
-                        setSelectedSdCard((prev) =>
-                          prev?.instanceId === c.instanceId ? null : c
-                        )
-                      }
-                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] ${
-                        disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
-                      } shrink-0 transition ${
+                      onClick={() => setSelectedSdCard(isPicked ? null : c)}
+                      className={`cursor-pointer rounded-xl p-2 flex flex-col items-center w-28 sm:w-32 shrink-0 border transition ${
                         isPicked
-                          ? 'bg-purple-900/60 border-purple-400 ring-4 ring-purple-400/50 scale-[1.02]'
-                          : 'bg-slate-800 border-slate-700 hover:border-slate-500'
+                          ? 'bg-purple-900/90 border-amber-300 ring-2 ring-amber-400'
+                          : 'bg-slate-800 border-purple-500/50 hover:border-purple-300'
                       }`}
                     >
-                      <div className="relative w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-xl bg-slate-950">
-                        {disp.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={disp.imageUrl}
-                            alt={disp.name}
-                            style={{ transform: `rotate(${disp.baseRotationDeg}deg)` }}
-                            className="w-full h-full object-contain"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-slate-700 flex items-center justify-center text-sm font-bold text-center p-2">
-                            {disp.name}
-                          </div>
-                        )}
-                        {disp.isHorizontal && (
-                          <span className="absolute top-2 left-2 bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-[10px] font-extrabold px-2 py-0.5 rounded">
-                            横向きカード
-                          </span>
-                        )}
+                      {c.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={c.imageUrl}
+                          alt={c.name}
+                          className="w-24 h-34 object-cover rounded mb-1.5"
+                        />
+                      ) : (
+                        <div className="w-24 h-34 bg-slate-700 rounded mb-1.5 flex items-center justify-center text-xs p-1 text-center">
+                          {c.name}
+                        </div>
+                      )}
+                      <div className="text-[11px] font-bold truncate w-full text-center">
+                        {c.name}
                       </div>
-                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {disp.name}
+                      <span className="mt-1 text-[10px] text-purple-300 font-bold">
+                        {isPicked ? '✓ 選択中' : 'タップで選択'}
                       </span>
                     </div>
                   );
                 })}
               </div>
             )}
-
-            {/* 選択した超次元カードの操作バー */}
-            {selectedSdCard && (
-              <div className="bg-slate-950 border-2 border-purple-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs sm:text-sm font-extrabold text-purple-300 truncate">
-                    選択中：「{selectedSdCard.name}」
-                    {selectedSdCard.backName ? ` ／ 裏面：「${selectedSdCard.backName}」` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setInspectCard({
-                        card: selectedSdCard,
-                        ownerName: me?.name || '自分',
-                      })
-                    }
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
-                  >
-                    🔍 拡大確認
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <button
-                    onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
-                    className="w-full py-2.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
-                  >
-                    🌌 バトルゾーンに出す！
-                  </button>
-                  <button
-                    onClick={() => {
-                      const target = selectedSdCard;
-                      setSdOpen(false);
-                      setSelectedSdCard(null);
-                      setEquippingWeapon({ card: target });
-                    }}
-                    className="w-full py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white border border-cyan-300/70 rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
-                  >
-                    ⚔️ クリーチャーに装備する
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px] font-extrabold">
-                  <button
-                    onClick={() =>
-                      handleMoveFromSuperDimension(selectedSdCard, 'hand')
-                    }
-                    className="py-2 bg-sky-700 hover:bg-sky-600 rounded-lg"
-                  >
-                    手札へ
-                  </button>
-                  <button
-                    onClick={() =>
-                      handleMoveFromSuperDimension(selectedSdCard, 'mana')
-                    }
-                    className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
-                  >
-                    マナへ
-                  </button>
-                  <button
-                    onClick={() =>
-                      handleMoveFromSuperDimension(selectedSdCard, 'graveyard')
-                    }
-                    className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
-                  >
-                    墓地へ
-                  </button>
-                  <button
-                    onClick={() =>
-                      handleMoveFromSuperDimension(selectedSdCard, 'shields')
-                    }
-                    className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
-                  >
-                    盾へ(裏)
-                  </button>
-                  <button
-                    onClick={() =>
-                      handleMoveFromSuperDimension(selectedSdCard, 'deckTop')
-                    }
-                    className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
-                  >
-                    山札の上
-                  </button>
-                  <button
-                    onClick={() =>
-                      handleMoveFromSuperDimension(selectedSdCard, 'deckBottom')
-                    }
-                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
-                  >
-                    山札の下
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}
 
-      {/* ================= 相手の超次元ゾーン確認モーダル（全画面・特大横スライドUI） ================= */}
+      {/* ================= 相手の超次元ゾーン確認モーダル ================= */}
       {oppSdOpen && opponent && (
         <div
           onClick={() => setOppSdOpen(false)}
-          className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-purple-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+            className="bg-slate-900 border-2 border-purple-500/70 rounded-2xl p-4 sm:p-5 max-w-3xl w-full max-h-[88vh] flex flex-col space-y-3"
           >
-            <div className="flex justify-between items-center shrink-0">
-              <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-purple-300">
-                  🌌 {opponent.name}の超次元ゾーン ({oppSuperDimension.length}枚)
-                </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400">
-                  横にスライドして確認 ／ タップで拡大表示
-                </p>
-              </div>
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base text-purple-300">
+                🌌 {opponent.name} の超次元ゾーン ({oppSuperDimension.length}枚)
+              </h3>
               <button
+                type="button"
                 onClick={() => setOppSdOpen(false)}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold"
               >
                 閉じる
               </button>
             </div>
             {oppSuperDimension.length === 0 ? (
-              <p className="text-sm text-slate-400 my-auto text-center">
-                超次元ゾーンにカードはありません
+              <p className="text-xs text-slate-400 py-8 text-center">
+                相手の超次元ゾーンにカードはありません
               </p>
             ) : (
-              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
-                {oppSuperDimension.map((c) => {
-                  const disp = getEffectiveCardDisplay(c);
-                  return (
-                    <div
-                      key={c.instanceId}
-                      onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
-                      className={`cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-purple-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[50vh] sm:max-h-[54vh] ${
-                        disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
-                      } shrink-0 transition`}
-                    >
-                      <div className="w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-xl bg-slate-950">
-                        {disp.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={disp.imageUrl}
-                            alt={disp.name}
-                            style={{ transform: `rotate(${disp.baseRotationDeg}deg)` }}
-                            className="w-full h-full object-contain"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-slate-700 flex items-center justify-center text-sm font-bold text-center p-2">
-                            {disp.name}
-                          </div>
-                        )}
-                      </div>
-                      <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {disp.name}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-      {/* ================= 任意クリーチャーへの封印追加モーダル（山札／手札選択） ================= */}
-      {sealAttachModal && !isSpectator && (
-        <div
-          className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-3"
-          onClick={() => setSealAttachModal(null)}
-        >
-          <div
-            className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 w-full max-w-md space-y-3 shadow-2xl text-white"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="text-center space-y-1">
-              <div className="text-sm sm:text-base font-extrabold text-amber-300">
-                🔒 「{sealAttachModal.targetCard.name}」に封印を付ける
-              </div>
-              <div className="text-[11px] text-slate-300">
-                現在の封印：{getCreatureSeals(sealAttachModal.targetCard).length}枚（何枚でも重ねられます）
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
-              <button
-                type="button"
-                onClick={() =>
-                  setSealAttachModal((prev) =>
-                    prev ? { ...prev, sourceZone: 'deck' } : null
-                  )
-                }
-                disabled={deck.length === 0}
-                className={`py-2.5 px-2 rounded-xl border transition ${
-                  sealAttachModal.sourceZone === 'deck'
-                    ? 'bg-amber-500 text-slate-950 border-yellow-200 shadow'
-                    : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700 disabled:opacity-40'
-                }`}
-              >
-                📚 山札の上から（残り{deck.length}枚）
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setSealAttachModal((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          sourceZone: 'hand',
-                          selectedHandCardId:
-                            prev.selectedHandCardId || hand[0]?.instanceId || null,
-                        }
-                      : null
-                  )
-                }
-                disabled={hand.length === 0}
-                className={`py-2.5 px-2 rounded-xl border transition ${
-                  sealAttachModal.sourceZone === 'hand'
-                    ? 'bg-amber-500 text-slate-950 border-yellow-200 shadow'
-                    : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700 disabled:opacity-40'
-                }`}
-              >
-                ✋ 手札から選んで封印（{hand.length}枚）
-              </button>
-            </div>
-
-            {sealAttachModal.sourceZone === 'hand' && (
-              <div className="bg-slate-950/80 border border-slate-700 rounded-xl p-2 max-h-48 overflow-y-auto">
-                <div className="text-[11px] font-bold text-slate-300 mb-1.5">
-                  封印として裏向きで重ねる手札を1枚選択：
-                </div>
-                {hand.length === 0 ? (
-                  <div className="text-xs text-slate-500 text-center py-3">
-                    手札がありません
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {hand.map((hCard) => {
-                      const isPicked = sealAttachModal.selectedHandCardId === hCard.instanceId;
-                      return (
-                        <button
-                          key={hCard.instanceId}
-                          type="button"
-                          onClick={() =>
-                            setSealAttachModal((prev) =>
-                              prev ? { ...prev, selectedHandCardId: hCard.instanceId } : null
-                            )
-                          }
-                          className={`p-1.5 rounded-lg border text-left transition flex flex-col items-center gap-1 ${
-                            isPicked
-                              ? 'bg-amber-500/25 border-amber-400 ring-2 ring-amber-400'
-                              : 'bg-slate-800/80 border-slate-700 hover:border-slate-500'
-                          }`}
-                        >
-                          {hCard.imageUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={hCard.imageUrl}
-                              alt={hCard.name}
-                              className="w-10 h-14 object-cover rounded"
-                            />
-                          ) : (
-                            <div className="w-10 h-14 bg-slate-700 rounded flex items-center justify-center text-[8px] text-center p-0.5">
-                              {hCard.name}
-                            </div>
-                          )}
-                          <span className="text-[9px] font-bold line-clamp-1 w-full text-center">
-                            {hCard.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setSealAttachModal(null)}
-                className="py-2.5 bg-slate-700 hover:bg-slate-600 text-white font-bold rounded-xl text-xs"
-              >
-                キャンセル
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmAttachSeal}
-                disabled={
-                  sealAttachModal.sourceZone === 'deck'
-                    ? deck.length === 0
-                    : !sealAttachModal.selectedHandCardId
-                }
-                className="py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold rounded-xl text-xs shadow-lg"
-              >
-                🔒 裏向きで封印する
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================= 禁断解放（禁断爆発）全体封印確認モーダル ================= */}
-      {!isSpectator && kindanReleaseSealModal && (
-        <div className="fixed inset-0 bg-black/90 flex items-center justify-center p-4 z-50">
-          <div className="bg-gradient-to-b from-rose-950 via-slate-900 to-slate-950 border-2 border-amber-400 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-2xl text-center">
-            <span className="inline-block px-3 py-0.5 bg-rose-600 text-white text-xs font-extrabold rounded-full">
-              🔥 禁断解放・禁断爆発効果！
-            </span>
-            <h3 className="font-extrabold text-base sm:text-lg text-amber-300">
-              「{kindanReleaseSealModal.kindanName}」の効果発動
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-              相手のバトルゾーンにいるクリーチャー（{kindanReleaseSealModal.targetCount}体）すべてに、相手の山札の上から1枚ずつ裏向きで封印を付けますか？
-            </p>
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setKindanReleaseSealModal(null)}
-                className="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs font-bold"
-              >
-                スキップ
-              </button>
-              <button
-                type="button"
-                onClick={handleSealAllOpponentCreatures}
-                className="flex-[2] py-2.5 bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
-              >
-                🔒 相手全体に封印を付ける！
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================= 超次元ウェポン装備先クリーチャー選択モーダル ================= */}
-      {!isSpectator && equippingWeapon && (
-        <div
-          onClick={() => setEquippingWeapon(null)}
-          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-cyan-400 rounded-2xl p-4 sm:p-5 max-w-lg w-full space-y-3 shadow-2xl"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="font-extrabold text-sm sm:text-base text-cyan-300">
-                  ⚔️ 「{equippingWeapon.card.name}」を装備するクリーチャーを選択
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  バトルゾーンのどのクリーチャーに装備させますか？
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEquippingWeapon(null)}
-                className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-xs font-bold shrink-0"
-              >
-                キャンセル
-              </button>
-            </div>
-
-            {normalBattleZone.filter((c) => c.instanceId !== equippingWeapon.card.instanceId)
-              .length === 0 ? (
-              <p className="text-center text-xs text-slate-400 py-6">
-                装備できるクリーチャーがバトルゾーンにいません
-              </p>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[55vh] overflow-y-auto p-1">
-                {normalBattleZone
-                  .filter((c) => c.instanceId !== equippingWeapon.card.instanceId)
-                  .map((c) => {
-                    const disp = getEffectiveCardDisplay(c);
-                    return (
-                      <button
-                        key={c.instanceId}
-                        type="button"
-                        onClick={() => handleEquipWeaponToCreature(c.instanceId)}
-                        className="bg-slate-800 hover:bg-cyan-950 border-2 border-cyan-400/70 rounded-xl p-2 flex flex-col items-center space-y-1.5 transition transform hover:scale-105 active:scale-95"
-                      >
-                        {disp.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={disp.imageUrl}
-                            alt={disp.name}
-                            className="w-20 h-28 object-cover rounded border border-slate-600"
-                          />
-                        ) : (
-                          <div className="w-20 h-28 bg-slate-700 rounded flex items-center justify-center text-xs font-bold p-1 text-center">
-                            {disp.name}
-                          </div>
-                        )}
-                        <span className="text-xs font-extrabold text-white truncate w-full text-center">
-                          {disp.name}
-                        </span>
-                        <span className="w-full py-1 bg-cyan-500 text-slate-950 rounded text-[10px] font-extrabold">
-                          ⚔️ このキャラに装備
-                        </span>
-                      </button>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-      {/* ================= 対戦開始前待機オーバーレイ（両者が「ゲーム開始」でランダム先攻スタート） ================= */}
-      {!isMatchStarted && (
-        <div className="fixed inset-0 bg-slate-950/95 backdrop-blur-md z-40 flex items-center justify-center p-4 pt-16">
-          <div className="bg-slate-900 border-2 border-amber-400/80 rounded-2xl p-5 sm:p-6 max-w-md w-full space-y-5 shadow-2xl text-center">
-            <div className="space-y-1">
-              <span className="inline-block px-3 py-0.5 bg-amber-500/20 border border-amber-400 text-amber-300 text-xs font-extrabold rounded-full">
-                ROOM ID: {room.roomId}
-              </span>
-              <h2 className="text-xl sm:text-2xl font-black text-white">
-                ⚔️ デュエル開始準備
-              </h2>
-              <p className="text-xs text-slate-300">
-                両プレイヤーが「ゲーム開始」を押すとデッキがシャッフルされ、先攻がランダムで決まってスタートします！
-              </p>
-            </div>
-
-            <div className="space-y-2.5 text-left">
-              <div className="p-3 rounded-xl bg-slate-800/90 border border-slate-700 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] text-emerald-400 font-bold">
-                    {isSpectator ? 'プレイヤー2' : 'あなた'}
-                  </div>
-                  <div className="text-sm font-extrabold text-white">
-                    {me?.name || '参加待ち...'}
-                  </div>
-                </div>
-                <span
-                  className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
-                    amIReady
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'bg-slate-700 text-slate-300'
-                  }`}
-                >
-                  {amIReady ? '✅ 準備OK！' : '⏳ 待機中'}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-800/90 border border-slate-700 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] text-rose-400 font-bold">
-                    {isSpectator ? 'プレイヤー1' : '対戦相手'}
-                  </div>
-                  <div className="text-sm font-extrabold text-white">
-                    {opponent?.name || '対戦相手の入室待ち...'}
-                  </div>
-                </div>
-                {opponent ? (
-                  <span
-                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
-                      isOppReady
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {isOppReady ? '✅ 準備OK！' : '⏳ 待機中'}
-                  </span>
-                ) : (
-                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-950 text-amber-300 animate-pulse">
-                    入室待ち
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {!isSpectator ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleToggleReadyStart}
-                  disabled={startingMatchBusy}
-                  className={`w-full py-3.5 px-4 rounded-xl text-base font-black shadow-lg transition transform active:scale-95 ${
-                    amIReady
-                      ? 'bg-slate-700 hover:bg-slate-600 text-amber-300 border border-amber-400/60'
-                      : 'bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 hover:from-amber-400 hover:to-rose-500 text-slate-950'
-                  }`}
-                >
-                  {startingMatchBusy
-                    ? '準備中...'
-                    : amIReady
-                    ? '⏳ 相手の「ゲーム開始」を待機中（タップで解除）'
-                    : '🔥 ゲーム開始！'}
-                </button>
-                {!opponent && (
-                  <p className="text-[11px] text-slate-400">
-                    ※ 先に「ゲーム開始」を押しておけば、相手が入室して押した瞬間に自動で始まります
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="py-2.5 px-3 bg-indigo-950/70 border border-indigo-400/50 rounded-xl text-xs font-bold text-indigo-200">
-                👁️ 観戦中：両プレイヤーが「ゲーム開始」を押すのを待っています...
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ================= D2フィールド下敷き格納ビルダー（5ゾーンから表向きで格納） ================= */}
-      {!isSpectator && d2UnderlayBuilder && (
-        <div
-          onClick={() => setD2UnderlayBuilder(null)}
-          className="fixed inset-0 bg-black/85 flex items-center justify-center p-3 sm:p-4 z-50"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-cyan-400 rounded-2xl p-4 max-w-3xl w-full max-h-[92vh] flex flex-col space-y-3 shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="font-bold text-sm sm:text-base text-cyan-300">
-                  📥 「{d2UnderlayBuilder.d2Card.name}」の下敷きに格納するカードを選択
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  手札・山札・墓地・マナ・場から複数枚選んで表向きで下に格納できます
-                </p>
-              </div>
-              <span className="px-2.5 py-1 bg-cyan-700 rounded-lg text-xs font-extrabold shrink-0">
-                選択中: {d2UnderlayBuilder.selectedCards.length}枚
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5 border-b border-slate-700 pb-2 text-xs font-bold">
-              {(
-                [
-                  { id: 'hand', label: `手札 (${hand.length})` },
-                  { id: 'deck', label: `山札 (${deck.length})` },
-                  { id: 'graveyard', label: `墓地 (${graveyard.length})` },
-                  { id: 'mana', label: `マナ (${mana.length})` },
-                  {
-                    id: 'battleZone',
-                    label: `場 (${
-                      normalBattleZone.filter(
-                        (c) => c.instanceId !== d2UnderlayBuilder.d2Card.instanceId
-                      ).length
-                    })`,
-                  },
-                ] as { id: EvolutionSourceZone; label: string }[]
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() =>
-                    setD2UnderlayBuilder({ ...d2UnderlayBuilder, activeTab: tab.id })
-                  }
-                  className={`px-3 py-1.5 rounded-lg transition ${
-                    d2UnderlayBuilder.activeTab === tab.id
-                      ? 'bg-cyan-600 text-white'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {d2UnderlayBuilder.selectedCards.length > 0 && (
-              <div className="bg-cyan-950/60 border border-cyan-500/40 rounded-lg p-2 flex flex-wrap gap-1.5 items-center">
-                <span className="text-[10px] font-bold text-cyan-300">格納するカード：</span>
-                {d2UnderlayBuilder.selectedCards.map((m, idx) => (
-                  <button
-                    key={m.card.instanceId}
-                    type="button"
-                    onClick={() => toggleD2UnderlayMaterial(m.card, m.sourceZone)}
-                    className="px-2 py-0.5 bg-cyan-700 hover:bg-rose-700 rounded text-[11px] font-bold flex items-center gap-1"
-                  >
-                    <span>
-                      {idx + 1}. {m.card.name}
-                    </span>
-                    <span className="text-[9px] opacity-80">✕</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="overflow-y-auto grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 py-1 flex-1">
-              {getD2UnderlayCandidates().map((c) => {
-                const isSelected = d2UnderlayBuilder.selectedCards.some(
-                  (m) => m.card.instanceId === c.instanceId
-                );
-                return (
+              <div className="overflow-x-auto flex gap-3 py-2 items-center">
+                {oppSuperDimension.map((c) => (
                   <div
                     key={c.instanceId}
-                    onClick={() =>
-                      toggleD2UnderlayMaterial(c, d2UnderlayBuilder.activeTab)
-                    }
-                    className={`cursor-pointer rounded-xl p-2 border-2 flex flex-col items-center space-y-1 transition ${
-                      isSelected
-                        ? 'bg-cyan-900/70 border-cyan-400 scale-[1.02]'
-                        : 'bg-slate-800 border-slate-700 hover:border-slate-500'
-                    }`}
+                    onClick={() => {
+                      setOppSdOpen(false);
+                      setInspectCard({ card: c, ownerName: opponent.name });
+                    }}
+                    className="cursor-pointer bg-slate-800 hover:bg-slate-700 border border-purple-500/50 rounded-xl p-2 flex flex-col items-center w-28 sm:w-32 shrink-0 transition"
                   >
                     {c.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={c.imageUrl}
                         alt={c.name}
-                        className="w-20 h-28 object-cover rounded border border-slate-600"
+                        className="w-24 h-34 object-cover rounded mb-1.5"
                       />
                     ) : (
-                      <div className="w-20 h-28 bg-slate-700 rounded flex items-center justify-center text-xs text-center p-1">
+                      <div className="w-24 h-34 bg-slate-700 rounded mb-1.5 flex items-center justify-center text-xs p-1 text-center">
                         {c.name}
                       </div>
                     )}
-                    <div className="text-[11px] font-bold text-center truncate w-full">
+                    <div className="text-[11px] font-bold truncate w-full text-center">
                       {c.name}
                     </div>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                        isSelected ? 'bg-cyan-400 text-slate-950' : 'bg-slate-700 text-slate-300'
-                      }`}
-                    >
-                      {isSelected ? '✓ 選択中' : '選択する'}
-                    </span>
                   </div>
-                );
-              })}
-              {getD2UnderlayCandidates().length === 0 && (
-                <p className="col-span-full text-center text-xs text-slate-400 py-8">
-                  このゾーンに選択できるカードがありません
-                </p>
-              )}
-            </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-            <div className="flex gap-2 pt-2 border-t border-slate-700">
+      {/* ================= ウェポン装備先クリーチャー選択モーダル ================= */}
+      {!isSpectator && equippingWeapon && (
+        <div
+          onClick={() => setEquippingWeapon(null)}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-[60]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-cyan-400 rounded-2xl p-4 sm:p-5 max-w-lg w-full space-y-3 shadow-2xl"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-extrabold text-sm sm:text-base text-cyan-300">
+                ⚔️ 「{equippingWeapon.card.name}」を装備するクリーチャーを選択
+              </h3>
               <button
                 type="button"
-                onClick={() => setD2UnderlayBuilder(null)}
-                className="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs font-bold"
+                onClick={() => setEquippingWeapon(null)}
+                className="px-2.5 py-1 bg-slate-700 rounded text-xs font-bold"
               >
                 キャンセル
               </button>
+            </div>
+
+            {normalBattleZone.filter(
+              (c) => !isD2FieldCard(c) && c.instanceId !== equippingWeapon.fromEquippedParentId
+            ).length === 0 ? (
+              <p className="text-xs text-slate-400 py-6 text-center">
+                装備できるバトルゾーンのクリーチャーがいません
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[55vh] overflow-y-auto">
+                {normalBattleZone
+                  .filter(
+                    (c) =>
+                      !isD2FieldCard(c) && c.instanceId !== equippingWeapon.fromEquippedParentId
+                  )
+                  .map((c) => (
+                    <button
+                      key={c.instanceId}
+                      type="button"
+                      onClick={() => handleEquipWeaponToCreature(c.instanceId)}
+                      className="bg-slate-800 hover:bg-cyan-950 border border-cyan-400/70 rounded-xl p-2 flex flex-col items-center space-y-1.5 transition"
+                    >
+                      {c.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={c.imageUrl}
+                          alt={c.name}
+                          className="w-16 h-22 object-cover rounded"
+                        />
+                      ) : (
+                        <div className="w-16 h-22 bg-slate-700 rounded flex items-center justify-center text-[10px] p-1 text-center">
+                          {c.name}
+                        </div>
+                      )}
+                      <span className="text-[11px] font-bold truncate w-full text-center">
+                        {c.name}
+                      </span>
+                      <span className="w-full py-1 bg-cyan-500 text-slate-950 rounded text-[10px] font-extrabold">
+                        ⚔️ ここに装備
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 禁断解放／禁断爆発 全体封印確認モーダル ================= */}
+      {!isSpectator && kindanReleaseSealModal && (
+        <div
+          onClick={() => setKindanReleaseSealModal(null)}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-[60]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-gradient-to-b from-rose-950 to-slate-900 border-2 border-amber-400 rounded-2xl p-4 sm:p-5 max-w-md w-full space-y-4 shadow-2xl"
+          >
+            <div className="text-center space-y-1">
+              <span className="inline-block px-3 py-0.5 bg-amber-400 text-slate-950 text-xs font-black rounded-full">
+                🔥 {kindanReleaseSealModal.kindanName} 発動効果
+              </span>
+              <h3 className="font-extrabold text-base text-white">
+                相手の全クリーチャー（{kindanReleaseSealModal.targetCount}体）に封印を付けますか？
+              </h3>
+              <p className="text-xs text-rose-200">
+                相手の山札の上から1枚ずつ裏向きの封印として相手のクリーチャーに乗せます
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs font-extrabold">
               <button
                 type="button"
-                onClick={handleConfirmD2Underlay}
-                disabled={d2UnderlayBuilder.selectedCards.length === 0 || isEvolvingBusy}
-                className="flex-[2] py-2.5 bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 rounded-xl text-xs sm:text-sm font-extrabold shadow"
+                onClick={handleSealAllOpponentCreatures}
+                className="py-2.5 bg-gradient-to-r from-amber-500 to-rose-600 hover:from-amber-400 hover:to-rose-500 text-white rounded-xl shadow-lg"
               >
-                📥 選んだ {d2UnderlayBuilder.selectedCards.length} 枚を下に表向きで格納！
+                🔒 全体に封印を付ける！
+              </button>
+              <button
+                type="button"
+                onClick={() => setKindanReleaseSealModal(null)}
+                className="py-2.5 bg-slate-700 hover:bg-slate-600 text-white rounded-xl"
+              >
+                使わない
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ================= 進化元・D2フィールド下敷き横スライド一覧モーダル ================= */}
-      {evoMaterialsModal && (() => {
-        const liveParent =
-          (evoMaterialsModal.isMine ? battleZone : oppBattleZone).find(
-            (c) => c.instanceId === evoMaterialsModal.parentCard.instanceId
-          ) || evoMaterialsModal.parentCard;
-        const materials = getEvolutionMaterials(liveParent);
-        const isD2Parent = isD2FieldCard(liveParent);
-
-        return (
+      {/* ================= 任意クリーチャー封印付与モーダル（山札／手札選択） ================= */}
+      {!isSpectator && sealAttachModal && (
+        <div
+          onClick={() => setSealAttachModal(null)}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-[60]"
+        >
           <div
-            onClick={() => {
-              setEvoMaterialsModal(null);
-              setSelectedEvoModalCard(null);
-            }}
-            className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 sm:p-5 max-w-md w-full space-y-4 shadow-2xl"
           >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className={`bg-slate-900 border-2 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl ${
-                isD2Parent ? 'border-cyan-400/90' : 'border-purple-500/80'
-              }`}
-            >
-              <div className="flex justify-between items-center gap-2 shrink-0">
-                <div>
-                  <h3
-                    className={`font-extrabold text-base sm:text-lg ${
-                      isD2Parent ? 'text-cyan-300' : 'text-purple-300'
-                    }`}
-                  >
-                    {isD2Parent
-                      ? `📂 「${liveParent.name}」の下敷きのカード (${materials.length}枚)`
-                      : `🧬 「${liveParent.name}」の進化元 (${materials.length}枚)`}
-                  </h3>
-                  <p className="text-[11px] sm:text-xs text-slate-400">
-                    横にスライドして確認 ／{' '}
-                    {evoMaterialsModal.isMine && !isSpectator
-                      ? 'ワンタップで場に出す／カードタップで他ゾーンへ移動'
-                      : 'タップでさらに拡大表示'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isD2Parent && evoMaterialsModal.isMine && !isSpectator && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEvoMaterialsModal(null);
-                        setSelectedEvoModalCard(null);
-                        setD2UnderlayBuilder({
-                          d2Card: liveParent,
-                          activeTab: 'hand',
-                          selectedCards: [],
-                        });
-                      }}
-                      className="px-3 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-extrabold"
-                    >
-                      ＋ さらに格納
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEvoMaterialsModal(null);
-                      setSelectedEvoModalCard(null);
-                    }}
-                    className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
-                  >
-                    閉じる
-                  </button>
-                </div>
-              </div>
+            <div>
+              <h3 className="font-extrabold text-sm sm:text-base text-amber-300">
+                🔒 「{sealAttachModal.targetCard.name}」に封印を付ける
+              </h3>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                封印はクリーチャーの上に何枚でも重ねられます
+              </p>
+            </div>
 
-              {materials.length === 0 ? (
-                <p className="text-sm text-slate-400 my-auto text-center">
-                  {isD2Parent ? '下敷きのカードはありません' : '進化元カードはありません'}
-                </p>
-              ) : (
-                <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
-                  {materials.map((u, idx) => {
-                    const isPicked = selectedEvoModalCard?.instanceId === u.instanceId;
-                    return (
-                      <div
-                        key={u.instanceId}
-                        onClick={() => {
-                          if (!evoMaterialsModal.isMine || isSpectator) {
-                            setInspectCard({
-                              card: u,
-                              ownerName: evoMaterialsModal.ownerName,
-                            });
-                            return;
-                          }
-                          setSelectedEvoModalCard((prev) =>
-                            prev?.instanceId === u.instanceId ? null : u
-                          );
-                        }}
-                        className={`relative cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[50vh] sm:max-h-[54vh] aspect-[5/7] shrink-0 transition ${
-                          isPicked
-                            ? isD2Parent
-                              ? 'bg-cyan-900/60 border-cyan-400 ring-4 ring-cyan-400/50 scale-[1.02]'
-                              : 'bg-purple-900/60 border-purple-400 ring-4 ring-purple-400/50 scale-[1.02]'
-                            : isD2Parent
-                            ? 'bg-slate-800 border-slate-700 hover:border-cyan-400'
-                            : 'bg-slate-800 border-slate-700 hover:border-purple-400'
-                        }`}
-                      >
-                        <span
-                          className={`self-start px-2 py-0.5 text-white rounded text-[10px] font-extrabold mb-1 shrink-0 ${
-                            isD2Parent ? 'bg-cyan-700' : 'bg-purple-700'
-                          }`}
-                        >
-                          下敷き {idx + 1}枚目
-                        </span>
-                        {u.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={u.imageUrl}
-                            alt={u.name}
-                            className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
-                          />
-                        ) : (
-                          <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
-                            {u.name}
-                          </div>
-                        )}
-                        <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                          {u.name}
-                        </span>
-                        {evoMaterialsModal.isMine && !isSpectator && (
-                          <button
-                            type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              setSelectedEvoModalCard(null);
-                              await handleExtractUnderCard(liveParent, u, 'battleZone');
-                            }}
-                            className="mt-1.5 w-full py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg text-[11px] font-extrabold shadow shrink-0"
-                          >
-                            ⚡ ワンタップで場に出す
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+            <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
+              <button
+                type="button"
+                disabled={deck.length === 0}
+                onClick={() =>
+                  setSealAttachModal({ ...sealAttachModal, sourceZone: 'deck' })
+                }
+                className={`py-2 rounded-xl border transition ${
+                  sealAttachModal.sourceZone === 'deck'
+                    ? 'bg-amber-500 text-slate-950 border-yellow-200'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 disabled:opacity-40'
+                }`}
+              >
+                📚 山札の上から ({deck.length}枚)
+              </button>
+              <button
+                type="button"
+                disabled={hand.length === 0}
+                onClick={() =>
+                  setSealAttachModal({
+                    ...sealAttachModal,
+                    sourceZone: 'hand',
+                    selectedHandCardId:
+                      sealAttachModal.selectedHandCardId || hand[0]?.instanceId || null,
+                  })
+                }
+                className={`py-2 rounded-xl border transition ${
+                  sealAttachModal.sourceZone === 'hand'
+                    ? 'bg-amber-500 text-slate-950 border-yellow-200'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 disabled:opacity-40'
+                }`}
+              >
+                ✋ 手札から選ぶ ({hand.length}枚)
+              </button>
+            </div>
 
-              {evoMaterialsModal.isMine && !isSpectator && selectedEvoModalCard && (
-                <div
-                  className={`bg-slate-950 border-2 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0 ${
-                    isD2Parent ? 'border-cyan-400/80' : 'border-purple-400/80'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`text-xs sm:text-sm font-extrabold truncate ${
-                        isD2Parent ? 'text-cyan-300' : 'text-purple-300'
-                      }`}
-                    >
-                      選択中：「{selectedEvoModalCard.name}」
-                    </span>
+            {sealAttachModal.sourceZone === 'hand' && (
+              <div className="max-h-44 overflow-y-auto grid grid-cols-3 gap-2 p-2 bg-slate-950 rounded-xl border border-slate-700">
+                {hand.map((hc) => {
+                  const isSel = sealAttachModal.selectedHandCardId === hc.instanceId;
+                  return (
                     <button
+                      key={hc.instanceId}
                       type="button"
                       onClick={() =>
-                        setInspectCard({
-                          card: selectedEvoModalCard,
-                          ownerName: me?.name || '自分',
-                        })
+                        setSealAttachModal({ ...sealAttachModal, selectedHandCardId: hc.instanceId })
                       }
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                      className={`p-1.5 rounded-lg border text-[10px] font-bold flex flex-col items-center gap-1 ${
+                        isSel
+                          ? 'bg-amber-950 border-amber-300 text-amber-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-300'
+                      }`}
                     >
-                      🔍 さらに拡大
+                      {hc.imageUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={hc.imageUrl}
+                          alt={hc.name}
+                          className="w-10 h-14 object-cover rounded"
+                        />
+                      )}
+                      <span className="truncate w-full text-center">{hc.name}</span>
                     </button>
-                  </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 text-xs font-extrabold">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'battleZone');
-                      }}
-                      className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
-                    >
-                      場に出す
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'hand');
-                      }}
-                      className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
-                    >
-                      手札へ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'mana');
-                      }}
-                      className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
-                    >
-                      マナへ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'graveyard');
-                      }}
-                      className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
-                    >
-                      墓地へ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'shields');
-                      }}
-                      className="py-2 bg-amber-800 hover:bg-amber-700 rounded-lg"
-                    >
-                      盾へ(裏)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'deckTop');
-                      }}
-                      className="py-2 bg-indigo-700 hover:bg-indigo-600 rounded-lg"
-                    >
-                      山札の上
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = selectedEvoModalCard;
-                        setSelectedEvoModalCard(null);
-                        await handleExtractUnderCard(liveParent, target, 'deckBottom');
-                      }}
-                      className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded-lg"
-                    >
-                      山札の下
-                    </button>
-                  </div>
-                </div>
-              )}
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 text-xs font-extrabold">
+              <button
+                type="button"
+                onClick={handleConfirmAttachSeal}
+                className="py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl shadow"
+              >
+                🔒 封印を乗せる！
+              </button>
+              <button
+                type="button"
+                onClick={() => setSealAttachModal(null)}
+                className="py-2.5 bg-slate-700 hover:bg-slate-600 text-white rounded-xl"
+              >
+                キャンセル
+              </button>
             </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
+
+      {/* ================= ゲーム開始待機モーダル（両プレイヤー揃ったら準備完了→開始） ================= */}
+      {!isSpectator && !isMatchStarted && (
+        <div className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-2xl text-center">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+              DUEL MATCH STANDBY
+            </div>
+            <h2 className="text-xl font-black text-white">対戦準備</h2>
+
+            <div className="space-y-2 bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-left text-xs">
+              <div className="flex items-center justify-between py-1 border-b border-slate-800/80">
+                <span className="font-bold text-emerald-300">
+                  自分：{me?.name || 'プレイヤー'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-extrabold ${
+                    amIReady
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {amIReady ? '✓ 準備完了' : '未準備'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1">
+                <span className="font-bold text-rose-300">
+                  相手：{opponent ? opponent.name : '入室待ち...'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-extrabold ${
+                    !opponent
+                      ? 'bg-slate-800 text-slate-500'
+                      : isOppReady
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                  }`}
+                >
+                  {!opponent ? '待機中' : isOppReady ? '✓ 準備完了' : '準備中...'}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {!opponent
+                ? '対戦相手がルームに参加するのを待っています。'
+                : amIReady && !isOppReady
+                ? 'あなたの準備は完了しました！相手が準備完了を押すと自動で対戦が始まります。'
+                : '両者が「準備完了」になると山札シャッフル・シールド5枚・手札5枚・先攻決定を行い対戦を開始します。'}
+            </p>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleToggleReadyStart}
+                disabled={startingMatchBusy || !opponent}
+                className={`w-full py-3 rounded-xl font-extrabold text-sm shadow-lg transition ${
+                  !opponent
+                    ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                    : amIReady
+                    ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                    : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950'
+                }`}
+              >
+                {startingMatchBusy
+                  ? '開始準備中...'
+                  : !opponent
+                  ? '相手の参加を待っています...'
+                  : amIReady
+                  ? '✓ 準備完了中（タップで解除）'
+                  : '⚔️ 準備完了！'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => router.push('/')}
+                className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold"
+              >
+                ロビーに戻る
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -8932,7 +8320,7 @@ export default function BattleRoomPage() {
     <Suspense
       fallback={
         <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
-          対戦ルームを読み込み中...
+          読み込み中...
         </div>
       }
     >
