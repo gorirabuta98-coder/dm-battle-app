@@ -97,6 +97,8 @@ interface TargetZoneCutIn {
 }
 
 type ExtendedRoom = GameRoom & {
+  matchStarted?: boolean;
+  readyPlayers?: Record<string, boolean>;
   pendingDirectAttack?: PendingDirectAttack | null;
   attackTarget?: ActiveAttackTarget | null;
   soundEvent?: { id: string; type: SoundEventType; timestamp: number } | null;
@@ -320,16 +322,13 @@ function buildCutInEvent(
   card: BattleCardInstance,
   subText?: string
 ): CutInEvent {
-  const displayImg =
-    card.kindanRole && card.kindanAwakened && card.kindanAwakenedImageUrl
-      ? card.kindanAwakenedImageUrl
-      : card.imageUrl;
+  const disp = getEffectiveCardDisplay(card);
   return {
     id: `cutin-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
     type,
     playerName,
-    cardName: card.name,
-    imageUrl: displayImg,
+    cardName: disp.name || card.name,
+    imageUrl: disp.imageUrl || card.imageUrl,
     subText,
     timestamp: Date.now(),
   };
@@ -754,6 +753,15 @@ function BattleRoomContent() {
 
   // 墓地横並びモーダル内でタップされたカード
   const [selectedGraveCard, setSelectedGraveCard] = useState<BattleCardInstance | null>(null);
+  // 進化元横スライドモーダル用（自分・相手両対応）
+  const [evoMaterialsModal, setEvoMaterialsModal] = useState<{
+    parentCard: BattleCardInstance;
+    ownerName: string;
+    isMine: boolean;
+  } | null>(null);
+  const [selectedEvoModalCard, setSelectedEvoModalCard] = useState<BattleCardInstance | null>(null);
+  // ゲーム開始準備中フラグ
+  const [startingMatchBusy, setStartingMatchBusy] = useState<boolean>(false);
   // 山札確認モーダル内でタップされたカード
   const [selectedDeckCard, setSelectedDeckCard] = useState<BattleCardInstance | null>(null);
   // マナ一覧モーダル開閉＆タップされたカード
@@ -1080,6 +1088,20 @@ function BattleRoomContent() {
   const me: PlayerState | undefined = bottomPlayerId ? playersObj[bottomPlayerId] : undefined;
   const opponent: PlayerState | undefined = topPlayerId ? playersObj[topPlayerId] : undefined;
   const isMyTurn = !isSpectator && room.turnPlayerId === myPlayerId;
+  const hasAnyCardsInPlay = playerIds.some((pid) => {
+    const p = playersObj[pid];
+    return (
+      (p?.hand?.length || 0) > 0 ||
+      (p?.shields?.length || 0) > 0 ||
+      (p?.mana?.length || 0) > 0 ||
+      (p?.graveyard?.length || 0) > 0
+    );
+  });
+  const isMatchStarted =
+    room.matchStarted === true || (room.matchStarted === undefined && hasAnyCardsInPlay);
+  const readyPlayersMap = room.readyPlayers || {};
+  const amIReady = !!myPlayerId && !!readyPlayersMap[myPlayerId];
+  const isOppReady = !!topPlayerId && !!readyPlayersMap[topPlayerId];
 
   const pendingDirectAttack = room.pendingDirectAttack || null;
   const activeAttackTarget = room.attackTarget || null;
@@ -2314,6 +2336,200 @@ function BattleRoomContent() {
     );
   };
 
+  const buildInitializedMatchState = async (
+    currentRoom: ExtendedRoom,
+    pIds: string[],
+    pObj: Record<string, PlayerState>,
+    fallbackFirstId: string
+  ): Promise<ExtendedRoom> => {
+    const updatedPlayers: Record<string, PlayerState> = {};
+    const { data: sharedRows } = await supabase
+      .from('shared_kindan_images')
+      .select('key, image_url');
+    const sharedImgs: Record<string, string> = {};
+    (sharedRows || []).forEach((r) => {
+      if (r.key && r.image_url) sharedImgs[r.key] = r.image_url;
+    });
+
+    for (const pid of pIds) {
+      const p = pObj[pid];
+      if (!p) continue;
+      let baseCards: CardData[] = [];
+
+      if (p.deckId) {
+        const deckRecord = await fetchCustomDeckById(p.deckId);
+        if (deckRecord) {
+          baseCards = (deckRecord.cards || []) as CardData[];
+        }
+      }
+
+      const mainBaseCards = baseCards.filter((c) => !c.isSuperDimension);
+      const sdBaseCards = baseCards.filter((c) => c.isSuperDimension);
+
+      if (mainBaseCards.length === 0) {
+        const collected: CardInstance[] = [
+          ...(p.deck || []),
+          ...(p.hand || []),
+          ...(p.mana || []),
+          ...(p.shields || []),
+          ...(p.graveyard || []),
+          ...(p.superDimension || []).filter((c) => !c.isSuperDimension),
+        ];
+        (p.battleZone || []).forEach((bz) => {
+          if (!bz.kindanRole && !bz.isSuperDimension) {
+            collected.push(bz);
+          }
+          if (bz.underCards) collected.push(...bz.underCards);
+        });
+        baseCards = collected;
+      }
+
+      const finalMainCards = mainBaseCards.length > 0 ? mainBaseCards : baseCards;
+      const rawCards = createDeckInstances(finalMainCards);
+      const shuffled = (() => {
+        let arr = [...rawCards];
+        for (let pass = 0; pass < 7; pass++) {
+          for (let i = arr.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [arr[i], arr[j]] = [arr[j], arr[i]];
+          }
+          if (arr.length >= 4) {
+            const cut = 1 + Math.floor(Math.random() * (arr.length - 2));
+            arr = [...arr.slice(cut), ...arr.slice(0, cut)];
+          }
+        }
+        return arr;
+      })();
+      const shields = assignInitialShieldSlots(shuffled.slice(0, 5));
+      const hand = shuffled.slice(5, 10).map((c) => ({ ...c, faceUp: true }));
+
+      const kType: KindanType = p.kindanType || 'none';
+      const sealCount = kType === 'dokindam' ? 6 : kType === 'dormageddon' ? 4 : 0;
+      const seals = shuffled
+        .slice(10, 10 + sealCount)
+        .map((c) => ({ ...c, faceUp: false, tapped: false }));
+      const deck = shuffled.slice(10 + sealCount);
+
+      const restoredSD: BattleCardInstance[] =
+        sdBaseCards.length > 0
+          ? sdBaseCards.map((c, idx) => ({
+              ...c,
+              instanceId: `sd-${c.id}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+              tapped: false,
+              faceUp: true,
+              underCards: [],
+              ignored: false,
+              sdAwakened: false,
+            }))
+          : [
+              ...(p.superDimension || []),
+              ...(p.battleZone || []).filter((c) => c.isSuperDimension),
+            ].map((c) => ({
+              ...c,
+              tapped: false,
+              faceUp: true,
+              underCards: [],
+              ignored: false,
+              sdAwakened: false,
+            }));
+
+      const existingKindan = (p.battleZone || []).find((c) => c.kindanRole);
+      const frontImg =
+        p.kindanFrontImageUrl ||
+        existingKindan?.imageUrl ||
+        (kType === 'dokindam' ? sharedImgs.dokindamFront : sharedImgs.dormageddonFront) ||
+        '';
+      const backImg =
+        p.kindanBackImageUrl ||
+        existingKindan?.kindanAwakenedImageUrl ||
+        (kType === 'dokindam' ? sharedImgs.dokindamBack : sharedImgs.dormageddonBack) ||
+        '';
+
+      const initialBZ: BattleCardInstance[] = [];
+      const kindanCard = createKindanCard(kType, seals, frontImg, backImg);
+      if (kindanCard) {
+        initialBZ.push(kindanCard);
+      }
+
+      updatedPlayers[pid] = {
+        ...p,
+        deck,
+        hand,
+        mana: [],
+        shields,
+        battleZone: initialBZ,
+        graveyard: [],
+        superDimension: restoredSD,
+      };
+    }
+
+    const randomFirstPlayerId =
+      pIds.length > 0
+        ? pIds[Math.floor(Math.random() * pIds.length)]
+        : fallbackFirstId;
+
+    return {
+      ...currentRoom,
+      players: updatedPlayers,
+      matchStarted: true,
+      readyPlayers: pIds.reduce<Record<string, boolean>>((acc, id) => {
+        acc[id] = true;
+        return acc;
+      }, {}),
+      turnPlayerId: randomFirstPlayerId,
+      turnCount: 1,
+      inspectingText: null,
+      cutIn: null,
+      publicReveal: null,
+      publicHandReveal: null,
+      pendingDirectAttack: null,
+      attackTarget: null,
+    };
+  };
+
+  const handleToggleReadyStart = async () => {
+    if (isSpectator || !myPlayerId || !roomId || startingMatchBusy) return;
+    setStartingMatchBusy(true);
+    try {
+      const latest = (await fetchRoomState(roomId)) ?? roomRef.current;
+      if (!latest) return;
+      const latestPlayers = latest.players || {};
+      const latestIds = Object.keys(latestPlayers);
+      const currentReady = { ...(latest.readyPlayers || {}) };
+      const nextReadyState = !currentReady[myPlayerId];
+      currentReady[myPlayerId] = nextReadyState;
+
+      const bothJoined = latestIds.length >= 2;
+      const allReady = bothJoined && latestIds.every((id) => !!currentReady[id]);
+
+      if (allReady) {
+        const startedRoom = await buildInitializedMatchState(
+          latest,
+          latestIds,
+          latestPlayers,
+          myPlayerId
+        );
+        triggerTurnBanner(startedRoom);
+        await applyRoomUpdate(() => startedRoom, { sound: 'turnEnd' }, true);
+      } else {
+        await applyRoomUpdate(
+          (cur) => ({
+            ...cur,
+            matchStarted: false,
+            readyPlayers: {
+              ...(cur.readyPlayers || {}),
+              [myPlayerId]: nextReadyState,
+            },
+          }),
+          { sound: 'okPikoon' },
+          true
+        );
+      }
+    } finally {
+      setStartingMatchBusy(false);
+    }
+  };
+
   const handleResetMatch = async () => {
     if (isSpectator) return;
     if (
@@ -2326,144 +2542,17 @@ function BattleRoomContent() {
 
     setResetting(true);
     try {
-      const updatedPlayers: Record<string, PlayerState> = {};
-      const { data: sharedRows } = await supabase
-        .from('shared_kindan_images')
-        .select('key, image_url');
-      const sharedImgs: Record<string, string> = {};
-      (sharedRows || []).forEach((r) => {
-        if (r.key && r.image_url) sharedImgs[r.key] = r.image_url;
-      });
-
-      for (const pid of playerIds) {
-        const p = playersObj[pid];
-        let baseCards: CardData[] = [];
-
-        if (p.deckId) {
-          const deckRecord = await fetchCustomDeckById(p.deckId);
-          if (deckRecord) {
-            baseCards = (deckRecord.cards || []) as CardData[];
-          }
-        }
-
-        const mainBaseCards = baseCards.filter((c) => !c.isSuperDimension);
-        const sdBaseCards = baseCards.filter((c) => c.isSuperDimension);
-
-        if (mainBaseCards.length === 0) {
-          const collected: CardInstance[] = [
-            ...(p.deck || []),
-            ...(p.hand || []),
-            ...(p.mana || []),
-            ...(p.shields || []),
-            ...(p.graveyard || []),
-            ...(p.superDimension || []).filter((c) => !c.isSuperDimension),
-          ];
-          (p.battleZone || []).forEach((bz) => {
-            if (!bz.kindanRole && !bz.isSuperDimension) {
-              collected.push(bz);
-            }
-            if (bz.underCards) collected.push(...bz.underCards);
-          });
-          baseCards = collected;
-        }
-
-        const finalMainCards = mainBaseCards.length > 0 ? mainBaseCards : baseCards;
-        const rawCards = createDeckInstances(finalMainCards);
-        const shuffled = (() => {
-          let arr = [...rawCards];
-          for (let pass = 0; pass < 7; pass++) {
-            for (let i = arr.length - 1; i > 0; i--) {
-              const j = Math.floor(Math.random() * (i + 1));
-              [arr[i], arr[j]] = [arr[j], arr[i]];
-            }
-            if (arr.length >= 4) {
-              const cut = 1 + Math.floor(Math.random() * (arr.length - 2));
-              arr = [...arr.slice(cut), ...arr.slice(0, cut)];
-            }
-          }
-          return arr;
-        })();
-        const shields = assignInitialShieldSlots(shuffled.slice(0, 5));
-        const hand = shuffled.slice(5, 10).map((c) => ({ ...c, faceUp: true }));
-
-        const kType: KindanType = p.kindanType || 'none';
-        const sealCount = kType === 'dokindam' ? 6 : kType === 'dormageddon' ? 4 : 0;
-        const seals = shuffled
-          .slice(10, 10 + sealCount)
-          .map((c) => ({ ...c, faceUp: false, tapped: false }));
-        const deck = shuffled.slice(10 + sealCount);
-
-        // 超次元カードをすべて表面向きで超次元ゾーンへ戻す
-        const restoredSD: BattleCardInstance[] =
-          sdBaseCards.length > 0
-            ? sdBaseCards.map((c, idx) => ({
-                ...c,
-                instanceId: `sd-${c.id}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
-                tapped: false,
-                faceUp: true,
-                underCards: [],
-                ignored: false,
-                sdAwakened: false,
-              }))
-            : [
-                ...(p.superDimension || []),
-                ...(p.battleZone || []).filter((c) => c.isSuperDimension),
-              ].map((c) => ({
-                ...c,
-                tapped: false,
-                faceUp: true,
-                underCards: [],
-                ignored: false,
-                sdAwakened: false,
-              }));
-
-        const existingKindan = (p.battleZone || []).find((c) => c.kindanRole);
-        const frontImg =
-          p.kindanFrontImageUrl ||
-          existingKindan?.imageUrl ||
-          (kType === 'dokindam' ? sharedImgs.dokindamFront : sharedImgs.dormageddonFront) ||
-          '';
-        const backImg =
-          p.kindanBackImageUrl ||
-          existingKindan?.kindanAwakenedImageUrl ||
-          (kType === 'dokindam' ? sharedImgs.dokindamBack : sharedImgs.dormageddonBack) ||
-          '';
-
-        const initialBZ: BattleCardInstance[] = [];
-        const kindanCard = createKindanCard(kType, seals, frontImg, backImg);
-        if (kindanCard) {
-          initialBZ.push(kindanCard);
-        }
-
-        updatedPlayers[pid] = {
-          ...p,
-          deck,
-          hand,
-          mana: [],
-          shields,
-          battleZone: initialBZ,
-          graveyard: [],
-          superDimension: restoredSD,
-        };
-      }
-
-      const firstPlayerId = playerIds[0] || myPlayerId;
-      await applyRoomUpdate(
-        (cur) => ({
-          ...cur,
-          players: updatedPlayers,
-          turnPlayerId: firstPlayerId,
-          turnCount: 1,
-          inspectingText: null,
-          cutIn: null,
-          publicReveal: null,
-          publicHandReveal: null,
-          pendingDirectAttack: null,
-          attackTarget: null,
-        }),
-        undefined,
-        true
+      const latest = (await fetchRoomState(roomId)) ?? room;
+      const latestPlayers = latest.players || playersObj;
+      const latestIds = Object.keys(latestPlayers);
+      const resetRoom = await buildInitializedMatchState(
+        latest,
+        latestIds,
+        latestPlayers,
+        myPlayerId
       );
+      triggerTurnBanner(resetRoom);
+      await applyRoomUpdate(() => resetRoom, { sound: 'turnEnd' }, true);
 
       setUndoStack([]);
       setPeekState(null);
@@ -3497,31 +3586,58 @@ const handleAttackDeclare = async (
   const handleExtractUnderCard = async (
     topCard: BattleCardInstance,
     underCard: BattleCardInstance,
-    dest: 'hand' | 'graveyard' | 'mana'
+    dest: 'hand' | 'graveyard' | 'mana' | 'battleZone'
   ) => {
     if (!me || isSpectator) return;
     const remainingUnder = (topCard.underCards || []).filter(
       (u) => u.instanceId !== underCard.instanceId
     );
     const updatedTop: BattleCardInstance = { ...topCard, underCards: remainingUnder };
-    const nextBZ = battleZone.map((c) =>
-      c.instanceId === topCard.instanceId ? updatedTop : c
-    );
     const movedUnder: BattleCardInstance = {
       ...underCard,
       tapped: false,
       faceUp: true,
+      underCards: [],
       ignored: false,
     };
+    const nextBZ = battleZone.map((c) =>
+      c.instanceId === topCard.instanceId ? updatedTop : c
+    );
+    if (dest === 'battleZone') {
+      nextBZ.push(movedUnder);
+    }
 
-    await updateMyState({
-      battleZone: nextBZ,
-      ...(dest === 'hand' ? { hand: [...hand, movedUnder] } : {}),
-      ...(dest === 'graveyard' ? { graveyard: [...graveyard, movedUnder] } : {}),
-      ...(dest === 'mana' ? { mana: [...mana, movedUnder] } : {}),
-    });
+    await updateMyState(
+      {
+        battleZone: nextBZ,
+        ...(dest === 'hand' ? { hand: [...hand, movedUnder] } : {}),
+        ...(dest === 'graveyard' ? { graveyard: [...graveyard, movedUnder] } : {}),
+        ...(dest === 'mana' ? { mana: [...mana, movedUnder] } : {}),
+      },
+      true,
+      dest === 'battleZone'
+        ? {
+            sound: 'summon',
+            cutIn: {
+              type: 'summon',
+              playerName: me.name,
+              card: movedUnder,
+              subText: '進化元からバトルゾーンへ！',
+            },
+          }
+        : undefined
+    );
 
-    setSelectedCard({ card: updatedTop, zone: 'battleZone' });
+    if (selectedCard && selectedCard.card.instanceId === topCard.instanceId) {
+      setSelectedCard({ card: updatedTop, zone: 'battleZone' });
+    }
+    if (evoMaterialsModal && evoMaterialsModal.parentCard.instanceId === topCard.instanceId) {
+      if (getEvolutionMaterials(updatedTop).length === 0) {
+        setEvoMaterialsModal(null);
+      } else {
+        setEvoMaterialsModal({ ...evoMaterialsModal, parentCard: updatedTop });
+      }
+    }
   };
 
   const handleMoveFromDeckSearch = async (
@@ -5576,58 +5692,57 @@ const handleAttackDeclare = async (
             }}
             className="bg-slate-900 border-2 border-slate-500 rounded-2xl p-3 sm:p-4 max-w-md w-full max-h-[95vh] overflow-y-auto flex flex-col items-center justify-between space-y-2.5 shadow-2xl cursor-default"
           >
-            <div className="w-full flex items-center justify-between text-xs text-slate-300 font-bold">
-              <span>{inspectCard.ownerName} のカード確認</span>
-              <span className="truncate max-w-[200px] text-amber-300">{inspectCard.card.name}</span>
-            </div>
+            {(() => {
+              const eff = getEffectiveCardDisplay(inspectCard.card);
+              const dispName = eff.name || inspectCard.card.name;
+              const dispImg = eff.imageUrl;
+              return (
+                <>
+                  <div className="w-full flex items-center justify-between text-xs text-slate-300 font-bold">
+                    <span>{inspectCard.ownerName} のカード確認</span>
+                    <span className="truncate max-w-[200px] text-amber-300">{dispName}</span>
+                  </div>
 
-            {(inspectCard.card.kindanRole &&
-            inspectCard.card.kindanAwakened &&
-            inspectCard.card.kindanAwakenedImageUrl
-              ? inspectCard.card.kindanAwakenedImageUrl
-              : inspectCard.card.imageUrl) ? (
-              <div className="flex flex-col items-center w-full">
-                <div
-                  className="transition-transform duration-200 flex items-center justify-center"
-                  style={{
-                    transform: `rotate(${inspectRotationDeg}deg)`,
-                    margin: Math.abs(inspectRotationDeg) % 180 === 90 ? '36px 0' : '0',
-                  }}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={
-                      inspectCard.card.kindanRole &&
-                      inspectCard.card.kindanAwakened &&
-                      inspectCard.card.kindanAwakenedImageUrl
-                        ? inspectCard.card.kindanAwakenedImageUrl
-                        : inspectCard.card.imageUrl
-                    }
-                    alt={inspectCard.card.name}
-                    onClick={() => setInspectCard(null)}
-                    className="w-[80vw] max-w-[340px] h-[50vh] max-h-[440px] object-contain rounded-xl border border-slate-600 bg-slate-950 shadow-2xl cursor-pointer"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setInspectRotationDeg((prev) => (prev - 90) % 360)}
-                  className="mt-2 px-3.5 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-500 text-xs font-extrabold text-slate-100 shadow active:scale-95 transition"
-                >
-                  🔄 表示を回転
-                </button>
-              </div>
-            ) : (
-              <div className="w-full p-4 bg-slate-800 rounded-xl space-y-2 text-center">
-                <div className="font-extrabold text-base text-amber-300">
-                  {inspectCard.card.name}
-                </div>
-                {inspectCard.card.text && (
-                  <p className="text-xs text-slate-200 leading-relaxed text-left">
-                    {inspectCard.card.text}
-                  </p>
-                )}
-              </div>
-            )}
+                  {dispImg ? (
+                    <div className="flex flex-col items-center w-full">
+                      <div
+                        className="transition-transform duration-200 flex items-center justify-center"
+                        style={{
+                          transform: `rotate(${inspectRotationDeg}deg)`,
+                          margin: Math.abs(inspectRotationDeg) % 180 === 90 ? '36px 0' : '0',
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={dispImg}
+                          alt={dispName}
+                          onClick={() => setInspectCard(null)}
+                          className="w-[80vw] max-w-[340px] h-[50vh] max-h-[440px] object-contain rounded-xl border border-slate-600 bg-slate-950 shadow-2xl cursor-pointer"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectRotationDeg((prev) => (prev - 90) % 360)}
+                        className="mt-2 px-3.5 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-500 text-xs font-extrabold text-slate-100 shadow active:scale-95 transition"
+                      >
+                        🔄 表示を回転
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="w-full p-4 bg-slate-800 rounded-xl space-y-2 text-center">
+                      <div className="font-extrabold text-base text-amber-300">
+                        {dispName}
+                      </div>
+                      {inspectCard.card.text && (
+                        <p className="text-xs text-slate-200 leading-relaxed text-left">
+                          {inspectCard.card.text}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             {(() => {
               const isKindanCard = !!inspectCard.card.kindanRole;
@@ -5655,24 +5770,26 @@ const handleAttackDeclare = async (
                   )}
 
                   {evoMats.length > 0 && (
-                    <div className="w-full bg-slate-800/80 p-2 rounded-lg text-xs">
-                      <div className="text-purple-300 font-bold mb-1">
-                        進化元 ({evoMats.length}枚)：
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {evoMats.map((u) => (
-                          <button
-                            key={u.instanceId}
-                            onClick={() =>
-                              setInspectCard({ card: u, ownerName: inspectCard.ownerName })
-                            }
-                            className="px-2 py-0.5 bg-purple-900 border border-purple-400 rounded text-[11px]"
-                          >
-                            {u.name}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetParent = inspectCard.card;
+                        const owner = inspectCard.ownerName;
+                        setInspectCard(null);
+                        setSelectedEvoModalCard(null);
+                        setEvoMaterialsModal({
+                          parentCard: targetParent,
+                          ownerName: owner,
+                          isMine: false,
+                        });
+                      }}
+                      className="w-full py-2.5 px-3 bg-purple-900/90 hover:bg-purple-800 border-2 border-purple-400/80 rounded-xl text-xs font-extrabold text-purple-100 flex items-center justify-between shadow transition"
+                    >
+                      <span>🧬 進化元を確認する ({evoMats.length}枚)</span>
+                      <span className="text-[11px] bg-purple-600 px-2 py-0.5 rounded-full">
+                        一覧を開く →
+                      </span>
+                    </button>
                   )}
 
                   {/* 装備中の超次元ウェポン一覧（自分・相手両方対応・タップで拡大確認） */}
@@ -5972,72 +6089,71 @@ const handleAttackDeclare = async (
             onClick={(e) => e.stopPropagation()}
             className="bg-slate-900 border border-slate-500 rounded-2xl p-3 sm:p-4 max-w-md w-full max-h-[95vh] overflow-y-auto space-y-2.5 shadow-2xl"
           >
-            {(selectedCard.card.kindanRole &&
-            selectedCard.card.kindanAwakened &&
-            selectedCard.card.kindanAwakenedImageUrl
-              ? selectedCard.card.kindanAwakenedImageUrl
-              : selectedCard.card.imageUrl) && (
-              <div className="flex flex-col items-center">
-                <div
-                  className="transition-transform duration-200 flex items-center justify-center"
-                  style={{
-                    transform: `rotate(${selectedRotationDeg}deg)`,
-                    margin: Math.abs(selectedRotationDeg) % 180 === 90 ? '32px 0' : '0',
-                  }}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={
-                      selectedCard.card.kindanRole &&
-                      selectedCard.card.kindanAwakened &&
-                      selectedCard.card.kindanAwakenedImageUrl
-                        ? selectedCard.card.kindanAwakenedImageUrl
-                        : selectedCard.card.imageUrl
-                    }
-                    alt={selectedCard.card.name}
-                    className="w-[78vw] max-w-[330px] h-[44vh] max-h-[400px] object-contain rounded-xl border border-slate-600 bg-slate-950 shadow-xl"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedRotationDeg((prev) => (prev - 90) % 360)}
-                  className="mt-2 px-3.5 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-500 text-xs font-extrabold text-slate-100 shadow active:scale-95 transition"
-                >
-                  🔄 表示を90°回転（反時計回り）
-                </button>
-              </div>
-            )}
+            {(() => {
+              const eff = getEffectiveCardDisplay(selectedCard.card);
+              const dispImg = eff.imageUrl;
+              const dispName = eff.name || selectedCard.card.name;
+              return (
+                <>
+                  {dispImg && (
+                    <div className="flex flex-col items-center">
+                      <div
+                        className="transition-transform duration-200 flex items-center justify-center"
+                        style={{
+                          transform: `rotate(${selectedRotationDeg}deg)`,
+                          margin: Math.abs(selectedRotationDeg) % 180 === 90 ? '32px 0' : '0',
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={dispImg}
+                          alt={dispName}
+                          className="w-[78vw] max-w-[330px] h-[44vh] max-h-[400px] object-contain rounded-xl border border-slate-600 bg-slate-950 shadow-xl"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRotationDeg((prev) => (prev - 90) % 360)}
+                        className="mt-2 px-3.5 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-500 text-xs font-extrabold text-slate-100 shadow active:scale-95 transition"
+                      >
+                        🔄 表示を90°回転（反時計回り）
+                      </button>
+                    </div>
+                  )}
 
-            <div className="text-center space-y-1">
-              <h3 className="font-bold text-base text-amber-400">{selectedCard.card.name}</h3>
-              {selectedCard.zone === 'shields' && selectedCard.shieldSlotIndex !== undefined && (
-                <div className="inline-block px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-400 text-[11px] font-extrabold text-amber-300">
-                  対象：{selectedCard.card.shieldOverlaySlot || `S${selectedCard.shieldSlotIndex + 1}`}
-                </div>
-              )}
-              {selectedCard.card.kindanRole && !selectedCard.card.kindanAwakened && (
-                <div className="inline-block px-3 py-1 rounded-full bg-rose-950 border border-rose-500 text-xs font-extrabold text-amber-300">
-                  現在の封印：{selectedCard.card.underCards?.length || 0} 枚
-                </div>
-              )}
-              {selectedCard.zone === 'mana' && mana.length > 1 && (
-                <div className="flex flex-wrap justify-center gap-1 mt-1.5 py-1">
-                  {mana.map((m) => (
-                    <button
-                      key={m.instanceId}
-                      onClick={() => setSelectedCard({ card: m, zone: 'mana' })}
-                      className={`px-2 py-1 rounded text-[10px] border ${
-                        m.instanceId === selectedCard.card.instanceId
-                          ? 'bg-lime-600 border-white font-bold'
-                          : 'bg-slate-700 border-slate-600'
-                      }`}
-                    >
-                      {m.name.slice(0, 8)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                  <div className="text-center space-y-1">
+                    <h3 className="font-bold text-base text-amber-400">{dispName}</h3>
+                    {selectedCard.zone === 'shields' && selectedCard.shieldSlotIndex !== undefined && (
+                      <div className="inline-block px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-400 text-[11px] font-extrabold text-amber-300">
+                        対象：{selectedCard.card.shieldOverlaySlot || `S${selectedCard.shieldSlotIndex + 1}`}
+                      </div>
+                    )}
+                    {selectedCard.card.kindanRole && !selectedCard.card.kindanAwakened && (
+                      <div className="inline-block px-3 py-1 rounded-full bg-rose-950 border border-rose-500 text-xs font-extrabold text-amber-300">
+                        現在の封印：{selectedCard.card.underCards?.length || 0} 枚
+                      </div>
+                    )}
+                    {selectedCard.zone === 'mana' && mana.length > 1 && (
+                      <div className="flex flex-wrap justify-center gap-1 mt-1.5 py-1">
+                        {mana.map((m) => (
+                          <button
+                            key={m.instanceId}
+                            onClick={() => setSelectedCard({ card: m, zone: 'mana' })}
+                            className={`px-2 py-1 rounded text-[10px] border ${
+                              m.instanceId === selectedCard.card.instanceId
+                                ? 'bg-lime-600 border-white font-bold'
+                                : 'bg-slate-700 border-slate-600'
+                            }`}
+                          >
+                            {m.name.slice(0, 8)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
 
             {selectedCard.card.kindanRole && (
               <div className="bg-rose-950/70 border border-rose-500/60 rounded-xl p-2.5 space-y-2">
@@ -6554,45 +6670,28 @@ const handleAttackDeclare = async (
             {selectedCard.zone === 'battleZone' &&
               !selectedCard.card.kindanRole &&
               getEvolutionMaterials(selectedCard.card).length > 0 && (
-                <div className="pt-2 border-t border-purple-500/40 space-y-1.5">
-                  <div className="text-[11px] font-bold text-purple-300">
-                    下に重なっている進化元 ({getEvolutionMaterials(selectedCard.card).length}枚)
-                  </div>
-                  <div className="space-y-1">
-                    {getEvolutionMaterials(selectedCard.card).map((u) => (
-                      <div
-                        key={u.instanceId}
-                        className="flex items-center justify-between bg-slate-800 p-1.5 rounded text-xs"
-                      >
-                        <button
-                          onClick={() =>
-                            setInspectCard({ card: u, ownerName: me?.name || '自分' })
-                          }
-                          className="truncate font-bold text-left underline"
-                        >
-                          {u.name}
-                        </button>
-                        <div className="flex gap-1 shrink-0 text-[10px]">
-                          <button
-                            onClick={() =>
-                              handleExtractUnderCard(selectedCard.card, u, 'graveyard')
-                            }
-                            className="px-2 py-0.5 bg-rose-800 rounded"
-                          >
-                            墓地へ
-                          </button>
-                          <button
-                            onClick={() =>
-                              handleExtractUnderCard(selectedCard.card, u, 'hand')
-                            }
-                            className="px-2 py-0.5 bg-slate-700 rounded"
-                          >
-                            手札へ
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                <div className="pt-2 border-t border-purple-500/40">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetParent = selectedCard.card;
+                      setSelectedCard(null);
+                      setSelectedEvoModalCard(null);
+                      setEvoMaterialsModal({
+                        parentCard: targetParent,
+                        ownerName: me?.name || '自分',
+                        isMine: true,
+                      });
+                    }}
+                    className="w-full py-2.5 px-3 bg-purple-900/90 hover:bg-purple-800 border-2 border-purple-400/80 rounded-xl text-xs font-extrabold text-purple-100 flex items-center justify-between shadow transition"
+                  >
+                    <span>
+                      🧬 下に重なっている進化元 ({getEvolutionMaterials(selectedCard.card).length}枚)
+                    </span>
+                    <span className="text-[11px] bg-purple-600 px-2 py-0.5 rounded-full">
+                      画像一覧で操作 →
+                    </span>
+                  </button>
                 </div>
               )}
 
@@ -6903,7 +7002,7 @@ const handleAttackDeclare = async (
             {deck.length === 0 ? (
               <p className="text-sm text-slate-400 my-auto text-center">山札にカードはありません</p>
             ) : (
-              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {deck.map((c) => {
                   const isPicked = selectedDeckCard?.instanceId === c.instanceId;
                   return (
@@ -6914,7 +7013,7 @@ const handleAttackDeclare = async (
                           prev?.instanceId === c.instanceId ? null : c
                         )
                       }
-                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] aspect-[5/7] shrink-0 transition ${
+                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
                         isPicked
                           ? 'bg-amber-900/60 border-amber-400 ring-4 ring-amber-400/50 scale-[1.02]'
                           : 'bg-slate-800 border-slate-700 hover:border-slate-500'
@@ -7057,7 +7156,7 @@ const handleAttackDeclare = async (
             {mana.length === 0 ? (
               <p className="text-sm text-slate-400 my-auto text-center">マナにカードはありません</p>
             ) : (
-              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {mana.map((c) => {
                   const isPicked = selectedManaCard?.instanceId === c.instanceId;
                   return (
@@ -7068,7 +7167,7 @@ const handleAttackDeclare = async (
                           prev?.instanceId === c.instanceId ? null : c
                         )
                       }
-                      className={`relative cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] aspect-[5/7] shrink-0 transition ${
+                      className={`relative cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
                         isPicked
                           ? 'bg-lime-900/60 border-lime-400 ring-4 ring-lime-400/50 scale-[1.02]'
                           : 'bg-slate-800 border-slate-700 hover:border-slate-500'
@@ -7276,7 +7375,7 @@ const handleAttackDeclare = async (
             {graveyard.length === 0 ? (
               <p className="text-sm text-slate-400 my-auto text-center">墓地にカードはありません</p>
             ) : (
-              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {graveyard.map((c) => {
                   const isPicked = selectedGraveCard?.instanceId === c.instanceId;
                   return (
@@ -7287,7 +7386,7 @@ const handleAttackDeclare = async (
                           prev?.instanceId === c.instanceId ? null : c
                         )
                       }
-                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] aspect-[5/7] shrink-0 transition ${
+                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
                         isPicked
                           ? 'bg-amber-900/60 border-amber-400 ring-4 ring-amber-400/50 scale-[1.02]'
                           : 'bg-slate-800 border-slate-700 hover:border-slate-500'
@@ -7423,12 +7522,12 @@ const handleAttackDeclare = async (
             {oppGraveyard.length === 0 ? (
               <p className="text-sm text-slate-400 my-auto text-center">墓地にカードはありません</p>
             ) : (
-              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {oppGraveyard.map((c) => (
                   <div
                     key={c.instanceId}
                     onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
-                    className="cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-amber-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[75vh] aspect-[5/7] shrink-0 transition"
+                    className="cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-amber-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[50vh] sm:max-h-[54vh] aspect-[5/7] shrink-0 transition"
                   >
                     {c.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -7493,7 +7592,7 @@ const handleAttackDeclare = async (
                 超次元ゾーンにカードはありません（デッキ編集画面または各カードメニューから追加できます）
               </p>
             ) : (
-              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {superDimension.map((c) => {
                   const isPicked = selectedSdCard?.instanceId === c.instanceId;
                   const disp = getEffectiveCardDisplay(c);
@@ -7505,7 +7604,7 @@ const handleAttackDeclare = async (
                           prev?.instanceId === c.instanceId ? null : c
                         )
                       }
-                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[68vh] ${
+                      className={`cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] ${
                         disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
                       } shrink-0 transition ${
                         isPicked
@@ -7669,14 +7768,14 @@ const handleAttackDeclare = async (
                 超次元ゾーンにカードはありません
               </p>
             ) : (
-              <div className="overflow-x-auto flex gap-3 sm:gap-4 py-2 px-1 items-center flex-1 min-h-0">
+              <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {oppSuperDimension.map((c) => {
                   const disp = getEffectiveCardDisplay(c);
                   return (
                     <div
                       key={c.instanceId}
                       onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
-                      className={`cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-purple-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[75vh] ${
+                      className={`cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-purple-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[50vh] sm:max-h-[54vh] ${
                         disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
                       } shrink-0 transition`}
                     >
@@ -7948,6 +8047,271 @@ const handleAttackDeclare = async (
           </div>
         </div>
       )}
+      {/* ================= 対戦開始前待機オーバーレイ（両者が「ゲーム開始」でランダム先攻スタート） ================= */}
+      {!isMatchStarted && (
+        <div className="fixed inset-0 bg-slate-950/95 backdrop-blur-md z-40 flex items-center justify-center p-4 pt-16">
+          <div className="bg-slate-900 border-2 border-amber-400/80 rounded-2xl p-5 sm:p-6 max-w-md w-full space-y-5 shadow-2xl text-center">
+            <div className="space-y-1">
+              <span className="inline-block px-3 py-0.5 bg-amber-500/20 border border-amber-400 text-amber-300 text-xs font-extrabold rounded-full">
+                ROOM ID: {room.roomId}
+              </span>
+              <h2 className="text-xl sm:text-2xl font-black text-white">
+                ⚔️ デュエル開始準備
+              </h2>
+              <p className="text-xs text-slate-300">
+                両プレイヤーが「ゲーム開始」を押すとデッキがシャッフルされ、先攻がランダムで決まってスタートします！
+              </p>
+            </div>
+
+            <div className="space-y-2.5 text-left">
+              <div className="p-3 rounded-xl bg-slate-800/90 border border-slate-700 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] text-emerald-400 font-bold">
+                    {isSpectator ? 'プレイヤー2' : 'あなた'}
+                  </div>
+                  <div className="text-sm font-extrabold text-white">
+                    {me?.name || '参加待ち...'}
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
+                    amIReady
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  {amIReady ? '✅ 準備OK！' : '⏳ 待機中'}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-800/90 border border-slate-700 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] text-rose-400 font-bold">
+                    {isSpectator ? 'プレイヤー1' : '対戦相手'}
+                  </div>
+                  <div className="text-sm font-extrabold text-white">
+                    {opponent?.name || '対戦相手の入室待ち...'}
+                  </div>
+                </div>
+                {opponent ? (
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
+                      isOppReady
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {isOppReady ? '✅ 準備OK！' : '⏳ 待機中'}
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-950 text-amber-300 animate-pulse">
+                    入室待ち
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {!isSpectator ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={handleToggleReadyStart}
+                  disabled={startingMatchBusy}
+                  className={`w-full py-3.5 px-4 rounded-xl text-base font-black shadow-lg transition transform active:scale-95 ${
+                    amIReady
+                      ? 'bg-slate-700 hover:bg-slate-600 text-amber-300 border border-amber-400/60'
+                      : 'bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 hover:from-amber-400 hover:to-rose-500 text-slate-950'
+                  }`}
+                >
+                  {startingMatchBusy
+                    ? '準備中...'
+                    : amIReady
+                    ? '⏳ 相手の「ゲーム開始」を待機中（タップで解除）'
+                    : '🔥 ゲーム開始！'}
+                </button>
+                {!opponent && (
+                  <p className="text-[11px] text-slate-400">
+                    ※ 先に「ゲーム開始」を押しておけば、相手が入室して押した瞬間に自動で始まります
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="py-2.5 px-3 bg-indigo-950/70 border border-indigo-400/50 rounded-xl text-xs font-bold text-indigo-200">
+                👁️ 観戦中：両プレイヤーが「ゲーム開始」を押すのを待っています...
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 進化元横スライド一覧モーダル（マナ・墓地と同じ見やすい表示） ================= */}
+      {evoMaterialsModal && (() => {
+        const liveParent =
+          (evoMaterialsModal.isMine ? battleZone : oppBattleZone).find(
+            (c) => c.instanceId === evoMaterialsModal.parentCard.instanceId
+          ) || evoMaterialsModal.parentCard;
+        const materials = getEvolutionMaterials(liveParent);
+
+        return (
+          <div
+            onClick={() => {
+              setEvoMaterialsModal(null);
+              setSelectedEvoModalCard(null);
+            }}
+            className="fixed inset-0 bg-black/95 flex items-center justify-center p-1.5 sm:p-3 z-50"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-slate-900 border-2 border-purple-500/80 rounded-2xl p-3 sm:p-4 w-[96vw] h-[92vh] flex flex-col justify-between space-y-2 shadow-2xl"
+            >
+              <div className="flex justify-between items-center shrink-0">
+                <div>
+                  <h3 className="font-extrabold text-base sm:text-lg text-purple-300">
+                    🧬 「{liveParent.name}」の進化元 ({materials.length}枚)
+                  </h3>
+                  <p className="text-[11px] sm:text-xs text-slate-400">
+                    横にスライドして確認 ／{' '}
+                    {evoMaterialsModal.isMine && !isSpectator
+                      ? 'タップすると移動ボタンが出ます'
+                      : 'タップでさらに拡大表示'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEvoMaterialsModal(null);
+                    setSelectedEvoModalCard(null);
+                  }}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs sm:text-sm font-bold"
+                >
+                  閉じる
+                </button>
+              </div>
+
+              {materials.length === 0 ? (
+                <p className="text-sm text-slate-400 my-auto text-center">
+                  進化元カードはありません
+                </p>
+              ) : (
+                <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
+                  {materials.map((u, idx) => {
+                    const isPicked = selectedEvoModalCard?.instanceId === u.instanceId;
+                    return (
+                      <div
+                        key={u.instanceId}
+                        onClick={() => {
+                          if (!evoMaterialsModal.isMine || isSpectator) {
+                            setInspectCard({
+                              card: u,
+                              ownerName: evoMaterialsModal.ownerName,
+                            });
+                            return;
+                          }
+                          setSelectedEvoModalCard((prev) =>
+                            prev?.instanceId === u.instanceId ? null : u
+                          );
+                        }}
+                        className={`relative cursor-pointer rounded-2xl p-2 border-2 flex flex-col items-center justify-between h-full max-h-[46vh] sm:max-h-[50vh] aspect-[5/7] shrink-0 transition ${
+                          isPicked
+                            ? 'bg-purple-900/60 border-purple-400 ring-4 ring-purple-400/50 scale-[1.02]'
+                            : 'bg-slate-800 border-slate-700 hover:border-purple-400'
+                        }`}
+                      >
+                        <span className="self-start px-2 py-0.5 bg-purple-700 text-white rounded text-[10px] font-extrabold mb-1 shrink-0">
+                          下敷き {idx + 1}枚目
+                        </span>
+                        {u.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={u.imageUrl}
+                            alt={u.name}
+                            className="w-full flex-1 min-h-0 object-contain rounded-xl bg-slate-950"
+                          />
+                        ) : (
+                          <div className="w-full flex-1 bg-slate-700 rounded-xl flex items-center justify-center text-sm font-bold text-center p-2">
+                            {u.name}
+                          </div>
+                        )}
+                        <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
+                          {u.name}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {evoMaterialsModal.isMine && !isSpectator && selectedEvoModalCard && (
+                <div className="bg-slate-950 border-2 border-purple-400/80 rounded-xl p-2.5 sm:p-3 space-y-2 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-extrabold text-purple-300 truncate">
+                      選択中：「{selectedEvoModalCard.name}」
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInspectCard({
+                          card: selectedEvoModalCard,
+                          ownerName: me?.name || '自分',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg text-[11px] font-bold shrink-0"
+                    >
+                      🔍 さらに拡大
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 text-xs font-extrabold">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = selectedEvoModalCard;
+                        setSelectedEvoModalCard(null);
+                        await handleExtractUnderCard(liveParent, target, 'battleZone');
+                      }}
+                      className="py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg"
+                    >
+                      場に出す
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = selectedEvoModalCard;
+                        setSelectedEvoModalCard(null);
+                        await handleExtractUnderCard(liveParent, target, 'hand');
+                      }}
+                      className="py-2 bg-sky-600 hover:bg-sky-500 rounded-lg"
+                    >
+                      手札へ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = selectedEvoModalCard;
+                        setSelectedEvoModalCard(null);
+                        await handleExtractUnderCard(liveParent, target, 'mana');
+                      }}
+                      className="py-2 bg-lime-700 hover:bg-lime-600 rounded-lg"
+                    >
+                      マナへ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = selectedEvoModalCard;
+                        setSelectedEvoModalCard(null);
+                        await handleExtractUnderCard(liveParent, target, 'graveyard');
+                      }}
+                      className="py-2 bg-rose-800 hover:bg-rose-700 rounded-lg"
+                    >
+                      墓地へ
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
