@@ -592,6 +592,7 @@ function BattleRoomContent() {
   // モーダル内の表示回転角度（反時計回りに -90° ずつ）
   const [inspectRotationDeg, setInspectRotationDeg] = useState<number>(0);
   const [selectedRotationDeg, setSelectedRotationDeg] = useState<number>(0);
+  const [revealSealsInModal, setRevealSealsInModal] = useState(false);
 
   // 相手クリーチャータップ時の「このクリーチャーを選択」枝分かれメニュー開閉
   const [showTargetMoveMenu, setShowTargetMoveMenu] = useState<boolean>(false);
@@ -6459,7 +6460,10 @@ const handleAttackDeclare = async (
       {/* ================= 自分のカード超拡大＆全ゾーン万能移動モーダル ================= */}
       {!isSpectator && selectedCard && (
         <div
-          onClick={() => setSelectedCard(null)}
+          onClick={() => {
+            setSelectedCard(null);
+            setRevealSealsInModal(false);
+          }}
           className="fixed inset-0 bg-black/85 flex items-center justify-center p-2 sm:p-4 z-50"
         >
           <div
@@ -6470,6 +6474,7 @@ const handleAttackDeclare = async (
               const eff = getEffectiveCardDisplay(selectedCard.card);
               const dispImg = eff.imageUrl;
               const dispName = eff.name || selectedCard.card.name;
+              const sealCards = (selectedCard.card.underCards || []).filter((u) => !u.faceUp);
               return (
                 <>
                   {dispImg && (
@@ -6510,6 +6515,59 @@ const handleAttackDeclare = async (
                         現在の封印：{selectedCard.card.underCards?.length || 0} 枚
                       </div>
                     )}
+
+                    {/* 2段階確認：封印が1枚以上付いているときだけ確認ボタンを表示（1タップでは中身を見せない） */}
+                    {sealCards.length > 0 && (
+                      <div className="pt-1.5 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setRevealSealsInModal((prev) => !prev)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition shadow ${
+                            revealSealsInModal
+                              ? 'bg-slate-700 hover:bg-slate-600 border-slate-400 text-slate-200'
+                              : 'bg-purple-950/90 hover:bg-purple-900 border-purple-400 text-purple-200'
+                          }`}
+                        >
+                          {revealSealsInModal
+                            ? '🙈 封印の中身を隠す'
+                            : `👁️ 封印の中身を確認する（${sealCards.length}枚）`}
+                        </button>
+
+                        {revealSealsInModal && (
+                          <div className="bg-slate-950/95 border border-purple-500/60 rounded-xl p-2 text-left space-y-1.5">
+                            <div className="text-[11px] font-extrabold text-purple-300 flex items-center justify-between">
+                              <span>🔒 封印されているカード（{sealCards.length}枚）</span>
+                              <span className="text-[10px] text-slate-400">※自分の画面のみ表示</span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
+                              {sealCards.map((sc, sIdx) => (
+                                <div
+                                  key={sc.instanceId || sIdx}
+                                  className="bg-slate-900 border border-slate-700 rounded-lg p-1 flex flex-col items-center text-center"
+                                >
+                                  {sc.imageUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={sc.imageUrl}
+                                      alt={sc.name}
+                                      className="w-12 h-16 object-contain rounded bg-black"
+                                    />
+                                  ) : (
+                                    <div className="w-12 h-16 bg-slate-800 rounded flex items-center justify-center text-[9px] text-slate-400">
+                                      画像なし
+                                    </div>
+                                  )}
+                                  <div className="text-[9px] font-bold text-slate-200 line-clamp-2 mt-1 leading-tight">
+                                    {sc.name}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {selectedCard.zone === 'mana' && mana.length > 1 && (
                       <div className="flex flex-wrap justify-center gap-1 mt-1.5 py-1">
                         {mana.map((m) => (
@@ -6689,6 +6747,7 @@ const handleAttackDeclare = async (
                   onClick={() => {
                     const c = selectedCard.card;
                     setSelectedCard(null);
+                    setRevealSealsInModal(false);
                     handleBreakShield(c);
                   }}
                   className="py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded col-span-2 text-sm font-extrabold"
