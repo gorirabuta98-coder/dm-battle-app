@@ -1090,6 +1090,11 @@ function BattleRoomContent() {
     bgmAudioRef.current = audio;
     currentPlayingBgmKeyRef.current = playKey;
   }, [room?.activeBgm, applyRoomUpdate, bgmVolume]);
+  const [freeCombineModal, setFreeCombineModal] = useState<{
+    baseCard: BattleCardInstance;
+    selectedPartnerIds: string[];
+  } | null>(null);
+  const [isFreeCombiningBusy, setIsFreeCombiningBusy] = useState(false);
 
   if (!room) {
     return (
@@ -2697,11 +2702,7 @@ function BattleRoomContent() {
     }
   };
 
-  const [freeCombineModal, setFreeCombineModal] = useState<{
-    baseCard: BattleCardInstance;
-    selectedPartnerIds: string[];
-  } | null>(null);
-  const [isFreeCombiningBusy, setIsFreeCombiningBusy] = useState(false);
+  
 
   const canUseFreeCombineButton = (card: BattleCardInstance) => {
     return !!card.isFreeCombine && !card.isFreeCombined && !card.kindanRole;
