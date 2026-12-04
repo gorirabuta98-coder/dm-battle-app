@@ -787,7 +787,7 @@ function BattleRoomContent() {
 
   const [evolutionBuilder, setEvolutionBuilder] = useState<{
     evolvingCard: BattleCardInstance;
-    fromZone: 'hand' | 'mana' | 'graveyard';
+    fromZone: 'hand' | 'mana' | 'graveyard' | 'battleZone';
     activeTab: EvolutionSourceZone;
     selectedMaterials: SelectedEvolutionMaterial[];
   } | null>(null);
@@ -3660,6 +3660,22 @@ const handleAttackDeclare = async (
         }
       }
 
+      if (
+        fromZone === 'battleZone' &&
+        evolvingCard.underCards &&
+        evolvingCard.underCards.length > 0
+      ) {
+        collectedUnderCards.push(
+          ...evolvingCard.underCards.map((u) => ({
+            ...u,
+            tapped: false,
+            faceUp: true,
+            underCards: [],
+            ignored: false,
+          }))
+        );
+      }
+
       const evolvedCard: BattleCardInstance = {
         ...evolvingCard,
         tapped: inheritedTapState,
@@ -4961,64 +4977,85 @@ const handleAttackDeclare = async (
             </div>
 
             {selectedCards.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-fuchsia-400/40">
-                <span className="text-[11px] text-amber-300 font-extrabold">
-                  相手が指定したカード：
-                </span>
-                {selectedCards.map((sc) => (
-                  <div
-                    key={sc.instanceId}
-                    className="flex items-center gap-1.5 bg-rose-950/90 border border-rose-400 rounded-lg px-2 py-1"
-                  >
-                    {sc.imageUrl && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={sc.imageUrl}
-                        alt={sc.name}
-                        className="w-7 h-10 object-cover rounded border border-rose-300"
-                      />
-                    )}
-                    <span className="text-[11px] font-extrabold text-white max-w-[120px] truncate">
-                      {sc.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const inHand = hand.find((h) => h.instanceId === sc.instanceId);
-                        if (inHand) {
-                          await moveCard(inHand, 'hand', 'graveyard');
-                        }
-                        const remainCards = room.publicHandReveal!.cards.filter(
-                          (c) => c.instanceId !== sc.instanceId
-                        );
-                        const remainSel = (room.publicHandReveal!.selectedIds || []).filter(
-                          (id) => id !== sc.instanceId
-                        );
-                        if (remainCards.length === 0) {
-                          await handleStopPublicHandReveal();
-                        } else {
-                          await applyRoomUpdate(
-                            (cur) => ({
-                              ...cur,
-                              publicHandReveal: cur.publicHandReveal
-                                ? {
-                                    ...cur.publicHandReveal,
-                                    cards: remainCards,
-                                    selectedIds: remainSel,
-                                  }
-                                : null,
-                            }),
-                            undefined,
-                            true
-                          );
-                        }
-                      }}
-                      className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-extrabold shrink-0"
+              <div className="space-y-2 pt-2 border-t border-fuchsia-400/40">
+                <div className="text-[11px] text-amber-300 font-extrabold">
+                  相手が指定したカード（画像タップで拡大確認）：
+                </div>
+                <div className="flex flex-wrap items-stretch gap-2.5">
+                  {selectedCards.map((sc) => (
+                    <div
+                      key={sc.instanceId}
+                      className="flex flex-col items-center justify-between gap-1.5 bg-rose-950/95 border-2 border-rose-400 rounded-xl p-2 w-[124px] sm:w-[136px] shadow-lg"
                     >
-                      墓地へ捨てる
-                    </button>
-                  </div>
-                ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectCard({
+                            card: sc,
+                            ownerName: me?.name || '自分',
+                          })
+                        }
+                        title="タップして拡大表示"
+                        className="relative group w-[108px] sm:w-[120px] aspect-[5/7] rounded-lg overflow-hidden border border-rose-300/80 bg-slate-950 shadow cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-300"
+                      >
+                        {sc.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={sc.imageUrl}
+                            alt={sc.name}
+                            className="w-full h-full object-contain transition-transform duration-150 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-300 p-1.5 text-center leading-tight">
+                            {sc.name}
+                          </div>
+                        )}
+                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 border border-rose-300/70 text-[9px] font-extrabold text-amber-200 pointer-events-none">
+                          🔍拡大
+                        </span>
+                      </button>
+                      <span className="text-[11px] font-extrabold text-white text-center leading-tight line-clamp-2 w-full">
+                        {sc.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const inHand = hand.find((h) => h.instanceId === sc.instanceId);
+                          if (inHand) {
+                            await moveCard(inHand, 'hand', 'graveyard');
+                          }
+                          const remainCards = room.publicHandReveal!.cards.filter(
+                            (c) => c.instanceId !== sc.instanceId
+                          );
+                          const remainSel = (room.publicHandReveal!.selectedIds || []).filter(
+                            (id) => id !== sc.instanceId
+                          );
+                          if (remainCards.length === 0) {
+                            await handleStopPublicHandReveal();
+                          } else {
+                            await applyRoomUpdate(
+                              (cur) => ({
+                                ...cur,
+                                publicHandReveal: cur.publicHandReveal
+                                  ? {
+                                      ...cur.publicHandReveal,
+                                      cards: remainCards,
+                                      selectedIds: remainSel,
+                                    }
+                                  : null,
+                              }),
+                              undefined,
+                              true
+                            );
+                          }
+                        }}
+                        className="w-full py-1.5 bg-rose-600 hover:bg-rose-500 active:scale-95 text-white rounded-lg text-[11px] font-extrabold shadow transition shrink-0"
+                      >
+                        墓地へ捨てる
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -6766,79 +6803,116 @@ const handleAttackDeclare = async (
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 max-w-md w-full max-h-[85vh] overflow-y-auto space-y-3 shadow-2xl"
+            className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 max-w-md w-full max-h-[85vh] flex flex-col gap-3 shadow-2xl"
           >
-            <div className="text-center space-y-1">
+            <div className="text-center space-y-1 shrink-0">
               <div className="text-sm font-black text-amber-400">
                 🔥 「{battleEvolutionBase.name}」の上に重ねる進化先を選択
               </div>
               <div className="text-[11px] text-slate-300">
-                手札・墓地・マナから上に乗せるカードをタップしてください
+                手札・墓地・マナ・バトルゾーンから上に乗せるカードをタップしてください
               </div>
             </div>
 
-            {(['hand', 'graveyard', 'mana'] as const).map((zoneKey) => {
-              const zoneCards =
-                zoneKey === 'hand' ? hand : zoneKey === 'graveyard' ? graveyard : mana;
-              const zoneLabel =
-                zoneKey === 'hand' ? '手札' : zoneKey === 'graveyard' ? '墓地' : 'マナ';
-              if (zoneCards.length === 0) return null;
-              return (
-                <div key={zoneKey} className="space-y-1.5">
-                  <div className="text-xs font-extrabold text-sky-300 border-b border-slate-700 pb-0.5">
-                    {zoneLabel}（{zoneCards.length}枚）
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+              {(
+                [
+                  {
+                    key: 'hand' as const,
+                    label: '手札',
+                    colorClass: 'text-sky-300',
+                    cards: hand,
+                  },
+                  {
+                    key: 'graveyard' as const,
+                    label: '墓地',
+                    colorClass: 'text-rose-300',
+                    cards: graveyard,
+                  },
+                  {
+                    key: 'mana' as const,
+                    label: 'マナ',
+                    colorClass: 'text-lime-300',
+                    cards: mana,
+                  },
+                  {
+                    key: 'battleZone' as const,
+                    label: 'バトルゾーン',
+                    colorClass: 'text-emerald-300',
+                    cards: normalBattleZone.filter(
+                      (c) => c.instanceId !== battleEvolutionBase.instanceId
+                    ),
+                  },
+                ] as const
+              ).map((section) => (
+                <div key={section.key} className="space-y-1.5">
+                  <div
+                    className={`text-xs font-extrabold ${section.colorClass} border-b border-slate-700 pb-0.5`}
+                  >
+                    {section.label}（{section.cards.length}枚）
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {zoneCards.map((cand) => (
-                      <button
-                        key={cand.instanceId}
-                        type="button"
-                        onClick={() => {
-                          const base = battleEvolutionBase;
-                          setBattleEvolutionBase(null);
-                          setEvolutionBuilder({
-                            evolvingCard: cand,
-                            fromZone: zoneKey,
-                            activeTab: 'battleZone',
-                            selectedMaterials: [
-                              {
-                                card: base,
-                                sourceZone: 'battleZone',
-                              },
-                            ],
-                          });
-                        }}
-                        className="bg-slate-800 hover:bg-amber-500/20 border border-slate-600 hover:border-amber-400 rounded-lg p-1 flex flex-col items-center text-center transition"
-                      >
-                        {cand.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={cand.imageUrl}
-                            alt={cand.name}
-                            className="w-12 h-16 object-contain rounded bg-black"
-                          />
-                        ) : (
-                          <div className="w-12 h-16 bg-slate-950 rounded flex items-center justify-center text-[9px] text-slate-400">
-                            画像なし
-                          </div>
-                        )}
-                        <span className="text-[9px] font-bold text-slate-200 line-clamp-1 mt-1">
-                          {cand.name}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                  {section.cards.length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-2 text-center bg-slate-950/50 rounded-lg border border-slate-800">
+                      このゾーンに選択できるカードはありません
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {section.cards.map((cand) => {
+                        const disp = getEffectiveCardDisplay(cand);
+                        return (
+                          <button
+                            key={cand.instanceId}
+                            type="button"
+                            onClick={() => {
+                              const base = battleEvolutionBase;
+                              setBattleEvolutionBase(null);
+                              setEvolutionBuilder({
+                                evolvingCard: cand,
+                                fromZone: section.key,
+                                activeTab: 'battleZone',
+                                selectedMaterials: [
+                                  {
+                                    card: base,
+                                    sourceZone: 'battleZone',
+                                  },
+                                ],
+                              });
+                            }}
+                            className="bg-slate-800 hover:bg-amber-500/20 border border-slate-600 hover:border-amber-400 rounded-lg p-1 flex flex-col items-center text-center transition"
+                          >
+                            {disp.imageUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={disp.imageUrl}
+                                alt={disp.name}
+                                className="w-12 h-16 object-contain rounded bg-black"
+                              />
+                            ) : (
+                              <div className="w-12 h-16 bg-slate-950 rounded flex items-center justify-center text-[9px] text-slate-400">
+                                画像なし
+                              </div>
+                            )}
+                            <span className="text-[9px] font-bold text-slate-200 line-clamp-1 mt-1">
+                              {disp.name}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              );
-            })}
+              ))}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setBattleEvolutionBase(null)}
-              className="w-full py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-extrabold text-white"
-            >
-              キャンセル
-            </button>
+            <div className="shrink-0 pt-2 border-t border-slate-700">
+              <button
+                type="button"
+                onClick={() => setBattleEvolutionBase(null)}
+                className="w-full py-2.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-extrabold text-white transition"
+              >
+                キャンセル
+              </button>
+            </div>
           </div>
         </div>
       )}
