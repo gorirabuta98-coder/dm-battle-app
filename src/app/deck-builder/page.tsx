@@ -13,8 +13,6 @@ interface BuilderCardItem {
   count: number;
   isShieldTrigger: boolean;
   isD2Field: boolean;
-  isFreeCombine: boolean;
-  freeCombineGroupId: string;
 }
 
 interface BuilderSdItem {
@@ -75,8 +73,10 @@ function DeckBuilderContent() {
         const loadedGroupMap = new Map<string, FreeCombineGroup>();
         const deckCards = (deck.cards || []) as CardData[];
 
-        const registerGroupFromCard = (card: CardData) => {
-          if (!card.isFreeCombine || !card.freeCombineGroupId) return;
+        const registerGroupFromSdCard = (card: CardData) => {
+          if (!card.isSuperDimension || !card.isFreeCombine || !card.freeCombineGroupId) {
+            return;
+          }
           if (!loadedGroupMap.has(card.freeCombineGroupId)) {
             loadedGroupMap.set(card.freeCombineGroupId, {
               id: card.freeCombineGroupId,
@@ -98,9 +98,8 @@ function DeckBuilderContent() {
         };
 
         deckCards.forEach((card) => {
-          registerGroupFromCard(card);
-
           if (card.isSuperDimension) {
+            registerGroupFromSdCard(card);
             loadedSd.push({
               tempId: Math.random().toString(36).substring(2, 9),
               frontName: card.name || '超次元カード',
@@ -117,15 +116,12 @@ function DeckBuilderContent() {
             return;
           }
 
-          const cardGroupId = card.isFreeCombine ? card.freeCombineGroupId || '' : '';
           const existing = grouped.find(
             (g) =>
               g.imageUrl === card.imageUrl &&
               g.name === card.name &&
               g.isShieldTrigger === !!card.isShieldTrigger &&
-              g.isD2Field === (!!card.isD2Field || card.type === 'field') &&
-              g.isFreeCombine === !!card.isFreeCombine &&
-              g.freeCombineGroupId === cardGroupId
+              g.isD2Field === (!!card.isD2Field || card.type === 'field')
           );
           if (existing) {
             existing.count += 1;
@@ -137,8 +133,6 @@ function DeckBuilderContent() {
               count: 1,
               isShieldTrigger: !!card.isShieldTrigger,
               isD2Field: !!card.isD2Field || card.type === 'field',
-              isFreeCombine: !!card.isFreeCombine,
-              freeCombineGroupId: cardGroupId,
             });
           }
         });
@@ -156,7 +150,7 @@ function DeckBuilderContent() {
 
   const totalCards = items.reduce((sum, item) => sum + item.count, 0);
 
-  // ================= 自由合体グループ操作 =================
+  // ================= 自由合体グループ操作（超次元専用） =================
   const createNewFreeGroup = (): FreeCombineGroup => {
     const nextIndex = freeGroups.length + 1;
     const newGroup: FreeCombineGroup = {
@@ -185,13 +179,6 @@ function DeckBuilderContent() {
 
   const handleRemoveFreeGroup = (groupId: string) => {
     setFreeGroups((prev) => prev.filter((g) => g.id !== groupId));
-    setItems((prev) =>
-      prev.map((item) =>
-        item.freeCombineGroupId === groupId
-          ? { ...item, freeCombineGroupId: '' }
-          : item
-      )
-    );
     setSdItems((prev) =>
       prev.map((sd) =>
         sd.freeCombineGroupId === groupId
@@ -226,38 +213,6 @@ function DeckBuilderContent() {
     }
   };
 
-  // メインカードの「自由」ON/OFF切替
-  const handleToggleMainFreeCombine = (tempId: string, checked: boolean) => {
-    if (!checked) {
-      setItems((prev) =>
-        prev.map((item) =>
-          item.tempId === tempId
-            ? { ...item, isFreeCombine: false, freeCombineGroupId: '' }
-            : item
-        )
-      );
-      return;
-    }
-
-    let targetGroupId = freeGroups[0]?.id || '';
-    if (!targetGroupId) {
-      const created = createNewFreeGroup();
-      targetGroupId = created.id;
-    }
-
-    setItems((prev) =>
-      prev.map((item) =>
-        item.tempId === tempId
-          ? {
-              ...item,
-              isFreeCombine: true,
-              freeCombineGroupId: item.freeCombineGroupId || targetGroupId,
-            }
-          : item
-      )
-    );
-  };
-
   // 超次元カードの「自由」ON/OFF切替
   const handleToggleSdFreeCombine = (tempId: string, checked: boolean) => {
     if (!checked) {
@@ -286,26 +241,6 @@ function DeckBuilderContent() {
               freeCombineGroupId: sd.freeCombineGroupId || targetGroupId,
             }
           : sd
-      )
-    );
-  };
-
-  // グループプルダウン変更時（「__NEW__」を選んだら新規グループ作成して即割り当て）
-  const handleSelectMainGroup = (tempId: string, value: string) => {
-    if (value === '__NEW__') {
-      const created = createNewFreeGroup();
-      setItems((prev) =>
-        prev.map((item) =>
-          item.tempId === tempId
-            ? { ...item, freeCombineGroupId: created.id }
-            : item
-        )
-      );
-      return;
-    }
-    setItems((prev) =>
-      prev.map((item) =>
-        item.tempId === tempId ? { ...item, freeCombineGroupId: value } : item
       )
     );
   };
@@ -350,8 +285,6 @@ function DeckBuilderContent() {
           count: 4,
           isShieldTrigger: false,
           isD2Field: false,
-          isFreeCombine: false,
-          freeCombineGroupId: '',
         });
       }
 
@@ -378,8 +311,6 @@ function DeckBuilderContent() {
         count: 4,
         isShieldTrigger: false,
         isD2Field: false,
-        isFreeCombine: false,
-        freeCombineGroupId: '',
       },
     ]);
     setSingleUrl('');
@@ -483,18 +414,9 @@ function DeckBuilderContent() {
     }
   };
 
-  // グループごとの所属カード一覧を取得（表示・バリデーション用）
+  // グループごとの所属超次元カード一覧を取得（表示・バリデーション用）
   const getGroupMembers = (groupId: string) => {
-    const mainMembers = items
-      .filter((i) => i.isFreeCombine && i.freeCombineGroupId === groupId)
-      .map((i) => ({
-        key: `main-${i.tempId}`,
-        zone: 'メイン' as const,
-        name: i.name || 'カード',
-        imageUrl: i.imageUrl,
-        count: i.count,
-      }));
-    const sdMembers = sdItems
+    return sdItems
       .filter((s) => s.isFreeCombine && s.freeCombineGroupId === groupId)
       .map((s) => ({
         key: `sd-${s.tempId}`,
@@ -503,13 +425,11 @@ function DeckBuilderContent() {
         imageUrl: s.frontImageUrl,
         count: 1,
       }));
-    return [...mainMembers, ...sdMembers];
   };
 
-  const hasAnyFreeCombineCard =
-    items.some((i) => i.isFreeCombine) || sdItems.some((s) => s.isFreeCombine);
+  const hasAnyFreeCombineSdCard = sdItems.some((s) => s.isFreeCombine);
 
-  // Supabaseの共有デッキ一覧に保存（枚数制限なし・自由枚数＋超次元カード＋自由合体設定を1デッキとして保存）
+  // Supabaseの共有デッキ一覧に保存
   const handleSaveDeck = async () => {
     if (!deckName.trim()) return alert('デッキ名を入力してください');
     if (totalCards < 1) {
@@ -522,20 +442,20 @@ function DeckBuilderContent() {
       }
     }
 
-    // 「自由」がONなのにグループ未選択のカードをチェック
-    const unassignedMain = items.find((i) => i.isFreeCombine && !i.freeCombineGroupId);
+    // 超次元カードで「自由」がONなのにグループ未選択のものをチェック
     const unassignedSd = sdItems.find((s) => s.isFreeCombine && !s.freeCombineGroupId);
-    if (unassignedMain || unassignedSd) {
+    if (unassignedSd) {
       return alert(
-        '「自由」にチェックが入っているカードは、合体グループを選択してください。'
+        '超次元カードで「自由」にチェックが入っているカードは、合体グループを選択してください。'
       );
     }
 
-    // 所属カードがある自由グループに合体後画像が登録されているか確認
-    const usedGroupIds = new Set<string>([
-      ...items.filter((i) => i.isFreeCombine && i.freeCombineGroupId).map((i) => i.freeCombineGroupId),
-      ...sdItems.filter((s) => s.isFreeCombine && s.freeCombineGroupId).map((s) => s.freeCombineGroupId),
-    ]);
+    // 所属超次元カードがある自由グループに合体後画像が登録されているか確認
+    const usedGroupIds = new Set<string>(
+      sdItems
+        .filter((s) => s.isFreeCombine && s.freeCombineGroupId)
+        .map((s) => s.freeCombineGroupId)
+    );
 
     const missingImageGroups = freeGroups.filter(
       (g) => usedGroupIds.has(g.id) && !g.imageUrl.trim()
@@ -553,7 +473,6 @@ function DeckBuilderContent() {
     try {
       const cards: CardData[] = [];
       items.forEach((item, idx) => {
-        const group = item.isFreeCombine ? groupMap.get(item.freeCombineGroupId) : undefined;
         for (let i = 0; i < item.count; i++) {
           cards.push({
             id: `custom-${idx}`,
@@ -567,18 +486,7 @@ function DeckBuilderContent() {
             isShieldTrigger: item.isShieldTrigger,
             isD2Field: item.isD2Field,
             imageUrl: item.imageUrl,
-            ...(item.isFreeCombine && group
-              ? {
-                  isFreeCombine: true,
-                  freeCombineGroupId: group.id,
-                  freeCombineGroupName: group.name.trim() || '合体グループ',
-                  freeCombineImageUrl: group.imageUrl.trim(),
-                  freeCombineName:
-                    group.combinedCardName.trim() || group.name.trim() || '合体カード',
-                }
-              : {
-                  isFreeCombine: false,
-                }),
+            isFreeCombine: false,
           });
         }
       });
@@ -764,15 +672,13 @@ function DeckBuilderContent() {
           </div>
         </div>
 
-        {/* 読み込んだメインカード一覧 */}
+        {/* 読み込んだメインカード一覧（通常のカードは自由の選択肢なし） */}
         {items.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
             {items.map((item) => (
               <div
                 key={item.tempId}
-                className={`relative bg-slate-900 border rounded-lg p-2 flex flex-col items-center space-y-2 ${
-                  item.isFreeCombine ? 'border-emerald-400/80' : 'border-slate-700'
-                }`}
+                className="relative bg-slate-900 border border-slate-700 rounded-lg p-2 flex flex-col items-center space-y-2"
               >
                 <button
                   type="button"
@@ -861,45 +767,13 @@ function DeckBuilderContent() {
                       🌀D2フィールド
                     </span>
                   </label>
-
-                  <label className="flex items-center gap-1 text-[11px] cursor-pointer text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={item.isFreeCombine}
-                      onChange={(e) =>
-                        handleToggleMainFreeCombine(item.tempId, e.target.checked)
-                      }
-                    />
-                    <span className={item.isFreeCombine ? 'text-emerald-400 font-bold' : ''}>
-                      🔗自由
-                    </span>
-                  </label>
                 </div>
-
-                {/* 自由チェックON時：合体グループ選択 */}
-                {item.isFreeCombine && (
-                  <div className="w-full pt-1 border-t border-emerald-500/30">
-                    <select
-                      value={item.freeCombineGroupId}
-                      onChange={(e) => handleSelectMainGroup(item.tempId, e.target.value)}
-                      className="w-full px-1.5 py-1 bg-emerald-950/80 border border-emerald-500/60 rounded text-[11px] text-emerald-200 focus:outline-none"
-                    >
-                      <option value="">-- グループ選択 --</option>
-                      {freeGroups.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.name || '名称未設定グループ'}
-                        </option>
-                      ))}
-                      <option value="__NEW__">＋ 新しいグループを作成</option>
-                    </select>
-                  </div>
-                )}
               </div>
             ))}
           </div>
         )}
 
-        {/* ================= 超次元ゾーン登録セクション ================= */}
+        {/* ================= 超次元ゾーン登録セクション（自由の選択肢はここだけ） ================= */}
         <div className="bg-purple-950/35 border-2 border-purple-500/60 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1143,16 +1017,16 @@ function DeckBuilderContent() {
           )}
         </div>
 
-        {/* ================= 自由合体グループ設定セクション（メイン・超次元共通） ================= */}
-        {(hasAnyFreeCombineCard || freeGroups.length > 0) && (
+        {/* ================= 自由合体グループ設定セクション（超次元専用） ================= */}
+        {(hasAnyFreeCombineSdCard || freeGroups.length > 0) && (
           <div className="bg-emerald-950/35 border-2 border-emerald-500/60 rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm sm:text-base font-extrabold text-emerald-300">
-                  🔗 自由合体グループ設定（2枚組・3枚組対応 / メイン・超次元共通）
+                  🔗 超次元 自由合体グループ設定（2枚組・3枚組対応）
                 </h2>
                 <p className="text-[11px] text-slate-300">
-                  「自由」を付けたカード同士を同じグループに指定し、各グループに「合体後の画像」を1枚登録してください。
+                  超次元カードで「自由」を付けたカード同士を同じグループに指定し、各グループに「合体後の画像」を1枚登録してください。
                 </p>
               </div>
               <button
@@ -1166,7 +1040,7 @@ function DeckBuilderContent() {
 
             {freeGroups.length === 0 ? (
               <div className="text-xs text-slate-400 text-center py-3">
-                まだ合体グループがありません。「＋ 合体グループを追加」またはカードの「自由」チェックから作成できます。
+                まだ合体グループがありません。「＋ 合体グループを追加」または超次元カードの「自由」チェックから作成できます。
               </div>
             ) : (
               <div className="space-y-3">
@@ -1267,20 +1141,20 @@ function DeckBuilderContent() {
                           />
                         </div>
 
-                        {/* 右：所属しているカード一覧 */}
+                        {/* 右：所属している超次元カード一覧 */}
                         <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3 space-y-2">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] font-extrabold text-slate-200">
-                              このグループに所属するカード
+                              このグループに所属する超次元カード
                             </span>
                             <span className="text-[11px] text-emerald-300 font-bold">
-                              {members.length}種類
+                              {members.length}枚
                             </span>
                           </div>
 
                           {members.length === 0 ? (
                             <p className="text-[11px] text-slate-400 py-4 text-center">
-                              メインまたは超次元カードで「🔗自由」にチェックを入れ、このグループを選択してください。
+                              超次元カードで「🔗自由」にチェックを入れ、このグループを選択してください。
                             </p>
                           ) : (
                             <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
@@ -1303,24 +1177,13 @@ function DeckBuilderContent() {
                                   )}
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-1">
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                          m.zone === '超次元'
-                                            ? 'bg-purple-700 text-purple-100'
-                                            : 'bg-sky-700 text-sky-100'
-                                        }`}
-                                      >
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-700 text-purple-100">
                                         {m.zone}
                                       </span>
                                       <span className="text-xs font-bold text-slate-100 truncate">
                                         {m.name}
                                       </span>
                                     </div>
-                                    {m.zone === 'メイン' && (
-                                      <div className="text-[10px] text-slate-400">
-                                        デッキ投入枚数: {m.count}枚
-                                      </div>
-                                    )}
                                   </div>
                                 </div>
                               ))}
@@ -1328,7 +1191,7 @@ function DeckBuilderContent() {
                           )}
 
                           <p className="text-[10px] text-slate-400 pt-1">
-                            ※ 盤面では「自由」が付いたカード同士で2枚組・3枚組の合体が可能です。
+                            ※ 盤面では「自由」が付いた超次元カード同士で2枚組・3枚組の合体が可能です。
                           </p>
                         </div>
                       </div>
