@@ -81,6 +81,8 @@ interface PublicHandReveal {
   playerId: string;
   playerName: string;
   cards: BattleCardInstance[];
+  isFaceDown?: boolean;
+  selectedIds?: string[];
 }
 
 interface TurnBannerState {
@@ -693,6 +695,7 @@ function BattleRoomContent() {
   // 手札公開モード（自分の手札から相手に見せるカードを選ぶ）
   const [handRevealModalOpen, setHandRevealModalOpen] = useState<boolean>(false);
   const [selectedRevealHandIds, setSelectedRevealHandIds] = useState<string[]>([]);
+  const [handRevealFaceDown, setHandRevealFaceDown] = useState<boolean>(false);
   // 超次元ゾーンモーダル開閉＆選択状態
   const [sdOpen, setSdOpen] = useState<boolean>(false);
   const [selectedSdCard, setSelectedSdCard] = useState<BattleCardInstance | null>(null);
@@ -779,6 +782,7 @@ function BattleRoomContent() {
   const [peekState, setPeekState] = useState<{
     cards: BattleCardInstance[];
     isPublic: boolean;
+    publicCardIds?: string[];
   } | null>(null);
 
   const [evolutionBuilder, setEvolutionBuilder] = useState<{
@@ -1370,10 +1374,11 @@ function BattleRoomContent() {
     );
   };
 
-  // 手札公開（選択した手札カードを相手に見せる）
+  // 手札公開（選択した手札カードを相手に見せる：表向き／裏向き両対応）
   const openHandRevealModal = () => {
     const currentHand = (me?.hand || []) as BattleCardInstance[];
     setSelectedRevealHandIds(currentHand.map((c) => c.instanceId));
+    setHandRevealFaceDown(false);
     setHandRevealModalOpen(true);
   };
 
@@ -1391,24 +1396,63 @@ function BattleRoomContent() {
     if (targets.length === 0) {
       return alert('相手に見せる手札を1枚以上選んでください');
     }
+    const isFaceDown = handRevealFaceDown;
     setHandRevealModalOpen(false);
-    await applyRoomUpdate((cur) => ({
-      ...cur,
-      inspectingText: `${me.name} が手札（${targets.length}枚）を公開中！`,
-      publicHandReveal: {
-        playerId: myPlayerId,
-        playerName: me.name,
-        cards: targets.map((c) => ({ ...c, faceUp: true })),
+    await applyRoomUpdate(
+      (cur) => ({
+        ...cur,
+        inspectingText: isFaceDown
+          ? `${me.name} が手札（${targets.length}枚）を裏向きで提示中！（タップで選択可能）`
+          : `${me.name} が手札（${targets.length}枚）を公開中！（タップで指定可能）`,
+        publicHandReveal: {
+          playerId: myPlayerId,
+          playerName: me.name,
+          cards: targets.map((c) => ({ ...c, faceUp: !isFaceDown })),
+          isFaceDown,
+          selectedIds: [],
+        },
+      }),
+      undefined,
+      true
+    );
+  };
+
+  // 相手が公開／裏向き提示中の手札をタップして指定・マーキングする
+  const handleToggleSelectOpponentRevealedHandCard = async (cardId: string) => {
+    if (isSpectator || !room.publicHandReveal) return;
+    if (room.publicHandReveal.playerId === myPlayerId) return;
+    const currentSelected = room.publicHandReveal.selectedIds || [];
+    const isAdding = !currentSelected.includes(cardId);
+    const nextSelected = isAdding
+      ? [...currentSelected, cardId]
+      : currentSelected.filter((id) => id !== cardId);
+
+    await applyRoomUpdate(
+      (cur) => {
+        if (!cur.publicHandReveal) return cur;
+        return {
+          ...cur,
+          publicHandReveal: {
+            ...cur.publicHandReveal,
+            selectedIds: nextSelected,
+          },
+        };
       },
-    }));
+      isAdding ? { sound: 'targetSelect' } : undefined,
+      true
+    );
   };
 
   const handleStopPublicHandReveal = async () => {
-    await applyRoomUpdate((cur) => ({
-      ...cur,
-      inspectingText: null,
-      publicHandReveal: null,
-    }));
+    await applyRoomUpdate(
+      (cur) => ({
+        ...cur,
+        inspectingText: null,
+        publicHandReveal: null,
+      }),
+      undefined,
+      true
+    );
   };
 
   const handleToggleMyIgnore = async (targetCard: BattleCardInstance) => {
@@ -2790,7 +2834,49 @@ function BattleRoomContent() {
       );
     }
 
-    setPeekState({ cards: revealed, isPublic });
+    setPeekState({
+      cards: revealed,
+      isPublic,
+      publicCardIds: isPublic ? revealed.map((c) => c.instanceId) : [],
+    });
+  };
+
+  // 山札確認中に選んだカードだけを相手に見せる（または公開解除する）
+  const handleTogglePeekPublicCard = async (card: BattleCardInstance) => {
+    if (!peekState || !me || isSpectator) return;
+    const currentIds = peekState.publicCardIds || [];
+    const isCurrentlyShown = currentIds.includes(card.instanceId);
+    const nextIds = isCurrentlyShown
+      ? currentIds.filter((id) => id !== card.instanceId)
+      : [...currentIds, card.instanceId];
+
+    const publicCards = peekState.cards.filter((c) => nextIds.includes(c.instanceId));
+    const nextIsAllPublic = nextIds.length === peekState.cards.length && peekState.cards.length > 0;
+
+    setPeekState({
+      ...peekState,
+      isPublic: nextIsAllPublic,
+      publicCardIds: nextIds,
+    });
+
+    await applyRoomUpdate(
+      (cur) => ({
+        ...cur,
+        inspectingText:
+          publicCards.length > 0
+            ? `${me.name} が山札から ${publicCards.length} 枚を相手に見せています！`
+            : `${me.name} が山札の上から ${peekState.cards.length} 枚を確認中...`,
+        publicReveal:
+          publicCards.length > 0
+            ? {
+                playerName: me.name,
+                cards: publicCards,
+              }
+            : null,
+      }),
+      !isCurrentlyShown ? { sound: 'okPikoon' } : undefined,
+      true
+    );
   };
 
   const handleMoveFromPeek = async (
@@ -2799,6 +2885,12 @@ function BattleRoomContent() {
   ) => {
     if (!peekState || !me || isSpectator) return;
     const remaining = peekState.cards.filter((c) => c.instanceId !== picked.instanceId);
+    const nextPublicIds = (peekState.publicCardIds || []).filter(
+      (id) => id !== picked.instanceId
+    );
+    const remainingPublicCards = remaining.filter((c) =>
+      nextPublicIds.includes(c.instanceId)
+    );
     const updatedCard: BattleCardInstance = {
       ...picked,
       faceUp: true,
@@ -2858,20 +2950,29 @@ function BattleRoomContent() {
       );
     } else {
       await updateMyState(nextPlayerState, true, meta, true);
-      setPeekState({ ...peekState, cards: remaining });
-      if (peekState.isPublic) {
-        await applyRoomUpdate(
-          (cur) => ({
-            ...cur,
-            publicReveal: {
-              playerName: me.name,
-              cards: remaining,
-            },
-          }),
-          undefined,
-          true
-        );
-      }
+      setPeekState({
+        ...peekState,
+        cards: remaining,
+        publicCardIds: nextPublicIds,
+      });
+      await applyRoomUpdate(
+        (cur) => ({
+          ...cur,
+          inspectingText:
+            remainingPublicCards.length > 0
+              ? `${me.name} が山札から ${remainingPublicCards.length} 枚を相手に見せています！`
+              : `${me.name} が山札の上から ${remaining.length} 枚を確認中...`,
+          publicReveal:
+            remainingPublicCards.length > 0
+              ? {
+                  playerName: me.name,
+                  cards: remainingPublicCards,
+                }
+              : null,
+        }),
+        undefined,
+        true
+      );
     }
   };
 
@@ -4830,63 +4931,204 @@ const handleAttackDeclare = async (
       {/* 固定ヘッダー分の余白 */}
       <div className="h-14 sm:h-11 shrink-0" />
 
-      {/* 自分が相手に見せている手札の終了バー */}
-      {!isSpectator && room.publicHandReveal && room.publicHandReveal.playerId === myPlayerId && (
-        <div className="my-1.5 p-2 bg-fuchsia-950/90 border border-fuchsia-400 rounded-xl flex items-center justify-between gap-2 text-xs font-bold text-fuchsia-100">
-          <span>
-            🃏 相手に手札（{room.publicHandReveal.cards.length}枚）を公開中です
-          </span>
-          <button
-            type="button"
-            onClick={handleStopPublicHandReveal}
-            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[11px] shrink-0"
-          >
-            公開をやめる
-          </button>
-        </div>
-      )}
-
-      {/* 相手から公開された手札の表示エリア */}
-      {activeOpponentHandReveal && activeOpponentHandReveal.cards.length > 0 && (
-        <div className="my-1.5 p-3 bg-fuchsia-950/90 border-2 border-fuchsia-400 rounded-xl space-y-2 shadow-xl">
-          <div className="flex items-center justify-between text-xs font-bold text-fuchsia-200">
-            <span>
-              🃏 {activeOpponentHandReveal.playerName} が手札を公開中！
-            </span>
-            <span>{activeOpponentHandReveal.cards.length} 枚</span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {activeOpponentHandReveal.cards.map((c) => (
-              <div
-                key={c.instanceId}
-                onClick={() =>
-                  setInspectCard({
-                    card: c,
-                    ownerName: activeOpponentHandReveal.playerName,
-                  })
-                }
-                className="cursor-pointer bg-slate-900 border border-fuchsia-400/70 rounded-lg p-1.5 flex flex-col items-center w-20 sm:w-24 hover:scale-105 transition"
-              >
-                {c.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={c.imageUrl}
-                    alt={c.name}
-                    className="w-16 h-22 sm:w-20 sm:h-28 object-cover rounded"
-                  />
-                ) : (
-                  <div className="w-16 h-22 bg-slate-800 rounded flex items-center justify-center text-[10px] text-center p-1">
-                    {c.name}
-                  </div>
+      {/* 自分が相手に見せている手札の終了バー＆相手が指定したカードの確認 */}
+      {!isSpectator && room.publicHandReveal && room.publicHandReveal.playerId === myPlayerId && (() => {
+        const selectedByOppIds = room.publicHandReveal.selectedIds || [];
+        const selectedCards = room.publicHandReveal.cards.filter((c) =>
+          selectedByOppIds.includes(c.instanceId)
+        );
+        const isFaceDownMode = !!room.publicHandReveal.isFaceDown;
+        return (
+          <div className="my-1.5 p-2.5 bg-fuchsia-950/90 border-2 border-fuchsia-400 rounded-xl space-y-2 text-xs font-bold text-fuchsia-100 shadow-lg">
+            <div className="flex items-center justify-between gap-2">
+              <span>
+                {isFaceDownMode
+                  ? `🙈 相手に手札（${room.publicHandReveal.cards.length}枚）を裏向きで提示中`
+                  : `🃏 相手に手札（${room.publicHandReveal.cards.length}枚）を公開中`}
+                {selectedCards.length > 0 && (
+                  <span className="ml-2 px-2 py-0.5 bg-rose-600 text-white rounded-full text-[11px] font-extrabold animate-pulse">
+                    🎯 相手が {selectedCards.length} 枚指定！
+                  </span>
                 )}
-                <span className="text-[10px] font-bold truncate w-full text-center mt-1">
-                  {c.name}
+              </span>
+              <button
+                type="button"
+                onClick={handleStopPublicHandReveal}
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[11px] shrink-0"
+              >
+                提示をやめる
+              </button>
+            </div>
+
+            {selectedCards.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-fuchsia-400/40">
+                <span className="text-[11px] text-amber-300 font-extrabold">
+                  相手が指定したカード：
                 </span>
+                {selectedCards.map((sc) => (
+                  <div
+                    key={sc.instanceId}
+                    className="flex items-center gap-1.5 bg-rose-950/90 border border-rose-400 rounded-lg px-2 py-1"
+                  >
+                    {sc.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={sc.imageUrl}
+                        alt={sc.name}
+                        className="w-7 h-10 object-cover rounded border border-rose-300"
+                      />
+                    )}
+                    <span className="text-[11px] font-extrabold text-white max-w-[120px] truncate">
+                      {sc.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const inHand = hand.find((h) => h.instanceId === sc.instanceId);
+                        if (inHand) {
+                          await moveCard(inHand, 'hand', 'graveyard');
+                        }
+                        const remainCards = room.publicHandReveal!.cards.filter(
+                          (c) => c.instanceId !== sc.instanceId
+                        );
+                        const remainSel = (room.publicHandReveal!.selectedIds || []).filter(
+                          (id) => id !== sc.instanceId
+                        );
+                        if (remainCards.length === 0) {
+                          await handleStopPublicHandReveal();
+                        } else {
+                          await applyRoomUpdate(
+                            (cur) => ({
+                              ...cur,
+                              publicHandReveal: cur.publicHandReveal
+                                ? {
+                                    ...cur.publicHandReveal,
+                                    cards: remainCards,
+                                    selectedIds: remainSel,
+                                  }
+                                : null,
+                            }),
+                            undefined,
+                            true
+                          );
+                        }
+                      }}
+                      className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded text-[10px] font-extrabold shrink-0"
+                    >
+                      墓地へ捨てる
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* 相手から公開（または裏向き提示）された手札の表示エリア */}
+      {activeOpponentHandReveal && activeOpponentHandReveal.cards.length > 0 && (() => {
+        const isFaceDownMode = !!activeOpponentHandReveal.isFaceDown;
+        const selectedByMeIds = activeOpponentHandReveal.selectedIds || [];
+        return (
+          <div className="my-1.5 p-3 bg-fuchsia-950/90 border-2 border-fuchsia-400 rounded-xl space-y-2 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-fuchsia-200">
+              <span>
+                {isFaceDownMode
+                  ? `🙈 ${activeOpponentHandReveal.playerName} が手札を裏向きで提示中！（タップで選択）`
+                  : `🃏 ${activeOpponentHandReveal.playerName} が手札を公開中！（タップで対象を指定）`}
+              </span>
+              <div className="flex items-center gap-2">
+                {selectedByMeIds.length > 0 && (
+                  <span className="px-2 py-0.5 bg-rose-600 text-white rounded-full text-[11px] font-extrabold">
+                    🎯 {selectedByMeIds.length} 枚指定中
+                  </span>
+                )}
+                <span>{activeOpponentHandReveal.cards.length} 枚</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              {activeOpponentHandReveal.cards.map((c) => {
+                const isPicked = selectedByMeIds.includes(c.instanceId);
+                return (
+                  <div
+                    key={c.instanceId}
+                    onClick={() => {
+                      if (!isSpectator) {
+                        handleToggleSelectOpponentRevealedHandCard(c.instanceId);
+                      } else if (!isFaceDownMode) {
+                        setInspectCard({
+                          card: c,
+                          ownerName: activeOpponentHandReveal.playerName,
+                        });
+                      }
+                    }}
+                    className={`relative cursor-pointer flex flex-col items-center transition select-none ${
+                      isFaceDownMode
+                        ? 'p-1'
+                        : `rounded-xl p-1.5 w-20 sm:w-24 ${
+                            isPicked
+                              ? 'bg-rose-950/90 border-2 border-rose-400 ring-4 ring-rose-500/80 shadow-[0_0_18px_rgba(244,63,94,0.9)] scale-105 z-10'
+                              : 'bg-slate-900 border border-fuchsia-400/70 hover:scale-105'
+                          }`
+                    }`}
+                  >
+                    {isPicked && (
+                      <span className="-top-2.5 left-1/2 -translate-x-1/2 absolute whitespace-nowrap bg-rose-600 text-white border border-yellow-300 text-[9px] font-extrabold px-1.5 py-0.5 rounded-full shadow-lg z-20 pointer-events-none">
+                        🎯 指定中
+                      </span>
+                    )}
+
+                    {isFaceDownMode ? (
+                      <div
+                        className={`w-12 h-16 sm:w-14 sm:h-20 rounded-md bg-indigo-950 border-2 text-amber-300 flex flex-col items-center justify-center shadow-md transition ${
+                          isPicked
+                            ? 'border-rose-400 ring-4 ring-rose-500/80 shadow-[0_0_16px_rgba(244,63,94,0.95)] scale-110'
+                            : 'border-amber-500/80 hover:scale-105'
+                        }`}
+                      >
+                        <span className="text-xs font-extrabold">手札</span>
+                      </div>
+                    ) : c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        className="w-16 h-22 sm:w-20 sm:h-28 object-cover rounded"
+                      />
+                    ) : (
+                      <div className="w-16 h-22 bg-slate-800 rounded flex items-center justify-center text-[10px] text-center p-1">
+                        {c.name}
+                      </div>
+                    )}
+
+                    {!isFaceDownMode && (
+                      <>
+                        <span className="text-[10px] font-bold truncate w-full text-center mt-1">
+                          {c.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInspectCard({
+                              card: c,
+                              ownerName: activeOpponentHandReveal.playerName,
+                            });
+                          }}
+                          className="mt-1 w-full py-0.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded text-[9px] font-bold text-slate-200"
+                        >
+                          🔍 拡大
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 攻撃先指定モード中の操作バー */}
       {!isSpectator && targetingAttacker && (
@@ -5624,6 +5866,31 @@ const handleAttackDeclare = async (
               </div>
             )}
 
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setHandRevealFaceDown(false)}
+                className={`py-2 px-3 rounded-xl text-xs font-extrabold border-2 transition ${
+                  !handRevealFaceDown
+                    ? 'bg-fuchsia-900/80 border-fuchsia-300 text-white shadow'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                👁️ 表向きで見せる（ピーピング）
+              </button>
+              <button
+                type="button"
+                onClick={() => setHandRevealFaceDown(true)}
+                className={`py-2 px-3 rounded-xl text-xs font-extrabold border-2 transition ${
+                  handRevealFaceDown
+                    ? 'bg-indigo-950 border-amber-400 text-amber-300 shadow'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                🙈 裏向きのまま選ばせる（ブラインド選択）
+              </button>
+            </div>
+
             <div className="flex gap-2 pt-2 border-t border-slate-700">
               <button
                 type="button"
@@ -5635,9 +5902,15 @@ const handleAttackDeclare = async (
               <button
                 type="button"
                 onClick={handlePublishSelectedHand}
-                className="flex-[2] py-2.5 bg-fuchsia-600 hover:bg-fuchsia-500 text-white rounded-xl text-xs sm:text-sm font-extrabold"
+                className={`flex-[2] py-2.5 rounded-xl text-xs sm:text-sm font-extrabold ${
+                  handRevealFaceDown
+                    ? 'bg-indigo-700 hover:bg-indigo-600 border border-amber-400 text-amber-200'
+                    : 'bg-fuchsia-600 hover:bg-fuchsia-500 text-white'
+                }`}
               >
-                👁️ 選択した {selectedRevealHandIds.length} 枚を相手に見せる！
+                {handRevealFaceDown
+                  ? `🙈 選択した ${selectedRevealHandIds.length} 枚を裏向きで提示する！`
+                  : `👁️ 選択した ${selectedRevealHandIds.length} 枚を相手に見せる！`}
               </button>
             </div>
           </div>
@@ -6363,7 +6636,8 @@ const handleAttackDeclare = async (
               {!peekState.isPublic && me && (
                 <button
                   onClick={async () => {
-                    setPeekState({ ...peekState, isPublic: true });
+                    const allIds = peekState.cards.map((c) => c.instanceId);
+                    setPeekState({ ...peekState, isPublic: true, publicCardIds: allIds });
                     await applyRoomUpdate(
                       (cur) => ({
                         ...cur,
@@ -6379,38 +6653,63 @@ const handleAttackDeclare = async (
                   }}
                   className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-slate-950 rounded-lg text-xs font-extrabold"
                 >
-                  👁️ 相手にも見せる
+                  👁️ すべて相手にも見せる
                 </button>
               )}
             </div>
 
             <div className="overflow-y-auto grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3 py-1">
-              {peekState.cards.map((c, idx) => (
-                <div
-                  key={c.instanceId}
-                  className="bg-slate-800 border border-slate-600 rounded-xl p-2 flex flex-col items-center space-y-1.5"
-                >
-                  <div className="text-[10px] text-slate-400 font-bold">上から {idx + 1} 枚目</div>
-                  {c.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={c.imageUrl}
-                      alt={c.name}
-                      onClick={() => setInspectCard({ card: c, ownerName: me?.name || '自分' })}
-                      className="w-24 h-34 object-contain bg-slate-950 rounded border border-slate-500 cursor-pointer"
-                    />
-                  ) : (
-                    <div className="w-24 h-34 bg-slate-700 rounded flex items-center justify-center text-xs text-center p-1">
-                      {c.name}
-                    </div>
-                  )}
-                  <div className="text-[11px] font-bold text-center truncate w-full">{c.name}</div>
-                  <button
-                    onClick={() => handleMoveFromPeek(c, 'hand')}
-                    className="w-full py-1 bg-emerald-600 hover:bg-emerald-500 rounded text-[11px] font-bold"
+              {peekState.cards.map((c, idx) => {
+                const isCardPublic =
+                  peekState.isPublic || (peekState.publicCardIds || []).includes(c.instanceId);
+                return (
+                  <div
+                    key={c.instanceId}
+                    className={`rounded-xl p-2 flex flex-col items-center space-y-1.5 border-2 transition ${
+                      isCardPublic
+                        ? 'bg-amber-950/50 border-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.45)]'
+                        : 'bg-slate-800 border-slate-600'
+                    }`}
                   >
-                    手札に加える
-                  </button>
+                    <div className="w-full flex items-center justify-between text-[10px] font-bold">
+                      <span className="text-slate-400">上から {idx + 1} 枚目</span>
+                      {isCardPublic && (
+                        <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 rounded text-[9px] font-extrabold">
+                          👁️ 公開中
+                        </span>
+                      )}
+                    </div>
+                    {c.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.imageUrl}
+                        alt={c.name}
+                        onClick={() => setInspectCard({ card: c, ownerName: me?.name || '自分' })}
+                        className="w-24 h-34 object-contain bg-slate-950 rounded border border-slate-500 cursor-pointer"
+                      />
+                    ) : (
+                      <div className="w-24 h-34 bg-slate-700 rounded flex items-center justify-center text-xs text-center p-1">
+                        {c.name}
+                      </div>
+                    )}
+                    <div className="text-[11px] font-bold text-center truncate w-full">{c.name}</div>
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePeekPublicCard(c)}
+                      className={`w-full py-1 rounded text-[11px] font-extrabold transition ${
+                        isCardPublic
+                          ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                          : 'bg-amber-700/80 hover:bg-amber-600 text-amber-100 border border-amber-400/50'
+                      }`}
+                    >
+                      {isCardPublic ? '🙈 公開を解除' : '👁️ これだけ相手に見せる'}
+                    </button>
+                    <button
+                      onClick={() => handleMoveFromPeek(c, 'hand')}
+                      className="w-full py-1 bg-emerald-600 hover:bg-emerald-500 rounded text-[11px] font-bold"
+                    >
+                      手札に加える
+                    </button>
                   <button
                     onClick={() => handleMoveFromPeek(c, 'battleZone')}
                     className="w-full py-1 bg-amber-600 hover:bg-amber-500 rounded text-[11px] font-bold"
@@ -6432,7 +6731,8 @@ const handleAttackDeclare = async (
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-700">
