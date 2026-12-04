@@ -499,6 +499,14 @@ function isD2FieldCard(card: Partial<CardInstance> | null | undefined): boolean 
 }
 
 function getEffectiveCardDisplay(card: Partial<BattleCardInstance>) {
+  if (card.isFreeCombined && card.freeCombineImageUrl) {
+    return {
+      name: card.freeCombineName || card.freeCombineGroupName || card.name || '合体カード',
+      imageUrl: card.freeCombineImageUrl,
+      isHorizontal: false,
+      baseRotationDeg: 0,
+    };
+  }
   if (card.kindanRole) {
     return {
       name: card.name || '',
@@ -2689,6 +2697,201 @@ function BattleRoomContent() {
     }
   };
 
+  const [freeCombineModal, setFreeCombineModal] = useState<{
+    baseCard: BattleCardInstance;
+    selectedPartnerIds: string[];
+  } | null>(null);
+  const [isFreeCombiningBusy, setIsFreeCombiningBusy] = useState(false);
+
+  const canUseFreeCombineButton = (card: BattleCardInstance) => {
+    return !!card.isFreeCombine && !card.isFreeCombined && !card.kindanRole;
+  };
+
+  const getFreeCombinePartners = (baseCard: BattleCardInstance): BattleCardInstance[] => {
+    const bz = ((me?.battleZone || []) as BattleCardInstance[]);
+    return bz.filter((c) => {
+      if (c.instanceId === baseCard.instanceId) return false;
+      if (!c.isFreeCombine || c.kindanRole) return false;
+      if (baseCard.freeCombineGroupId && c.freeCombineGroupId) {
+        return c.freeCombineGroupId === baseCard.freeCombineGroupId;
+      }
+      return true;
+    });
+  };
+
+  const toggleFreeCombinePartner = (partnerInstanceId: string) => {
+    setFreeCombineModal((prev) => {
+      if (!prev) return null;
+      const exists = prev.selectedPartnerIds.includes(partnerInstanceId);
+      if (exists) {
+        return {
+          ...prev,
+          selectedPartnerIds: prev.selectedPartnerIds.filter((id) => id !== partnerInstanceId),
+        };
+      }
+      if (prev.selectedPartnerIds.length >= 2) {
+        return prev;
+      }
+      return {
+        ...prev,
+        selectedPartnerIds: [...prev.selectedPartnerIds, partnerInstanceId],
+      };
+    });
+  };
+
+  const handleConfirmFreeCombine = async () => {
+    if (!me || isSpectator || !freeCombineModal || isFreeCombiningBusy) return;
+    const { baseCard, selectedPartnerIds } = freeCombineModal;
+    if (selectedPartnerIds.length < 1 || selectedPartnerIds.length > 2) return;
+
+    setIsFreeCombiningBusy(true);
+    try {
+      const freshBZ = ((me.battleZone || []) as BattleCardInstance[]);
+      const liveBase = freshBZ.find((c) => c.instanceId === baseCard.instanceId);
+      const partners = selectedPartnerIds
+        .map((id) => freshBZ.find((c) => c.instanceId === id))
+        .filter((c): c is BattleCardInstance => !!c && c.instanceId !== liveBase?.instanceId);
+
+      if (!liveBase || partners.length < 1) return;
+
+      const participantCards = [liveBase, ...partners];
+      const participantIds = new Set(participantCards.map((c) => c.instanceId));
+
+      const mergedImageUrl =
+        liveBase.freeCombineImageUrl ||
+        partners.find((p) => p.freeCombineImageUrl)?.freeCombineImageUrl ||
+        liveBase.imageUrl ||
+        '';
+      const mergedGroupName =
+        liveBase.freeCombineGroupName ||
+        partners.find((p) => p.freeCombineGroupName)?.freeCombineGroupName ||
+        '合体グループ';
+      const mergedName =
+        liveBase.freeCombineName ||
+        partners.find((p) => p.freeCombineName)?.freeCombineName ||
+        `${mergedGroupName}（${participantCards.length}枚合体）`;
+
+      const storedUnderCards: BattleCardInstance[] = [];
+      for (const part of participantCards) {
+        if (part.underCards && part.underCards.length > 0) {
+          for (const u of part.underCards) {
+            storedUnderCards.push({
+              ...u,
+              tapped: false,
+              faceUp: true,
+              underCards: [],
+              ignored: false,
+              exLife: false,
+              shieldOverlaySlot: undefined,
+            });
+          }
+        }
+        storedUnderCards.push({
+          ...part,
+          tapped: false,
+          faceUp: true,
+          underCards: [],
+          ignored: false,
+          exLife: false,
+          shieldOverlaySlot: undefined,
+          isFreeCombined: false,
+        });
+      }
+
+      const combinedCard: BattleCardInstance = {
+        ...liveBase,
+        instanceId: `free-combined-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: mergedName,
+        imageUrl: mergedImageUrl,
+        freeCombineImageUrl: mergedImageUrl,
+        freeCombineName: mergedName,
+        freeCombineGroupName: mergedGroupName,
+        isFreeCombine: true,
+        isFreeCombined: true,
+        tapped: liveBase.tapped,
+        faceUp: true,
+        underCards: storedUnderCards,
+        ignored: false,
+        d2Switched: false,
+        shieldOverlaySlot: undefined,
+      };
+
+      const remainingBZ = freshBZ.filter((c) => !participantIds.has(c.instanceId));
+      const nextBZ = [...remainingBZ, combinedCard];
+
+      setFreeCombineModal(null);
+      setSelectedCard(null);
+
+      await updateMyState(
+        { battleZone: nextBZ },
+        true,
+        {
+          sound: 'evolve',
+          cutIn: {
+            type: 'evolution',
+            playerName: me.name,
+            card: combinedCard,
+            subText: `${participantCards.length}枚自由合体！${mergedName} 誕生！`,
+          },
+        }
+      );
+    } finally {
+      setIsFreeCombiningBusy(false);
+    }
+  };
+
+  const handleSeparateFreeCombine = async (combinedCard: BattleCardInstance) => {
+    if (!me || isSpectator || !combinedCard.isFreeCombined) return;
+
+    const freshBZ = ((me.battleZone || []) as BattleCardInstance[]);
+    const target = freshBZ.find((c) => c.instanceId === combinedCard.instanceId);
+    if (!target) return;
+
+    const rawParts = (target.underCards || []) as BattleCardInstance[];
+    const restoredParts: BattleCardInstance[] =
+      rawParts.length > 0
+        ? rawParts.map((u, idx) => ({
+            ...u,
+            instanceId: u.instanceId || `${target.instanceId}-part-${idx}-${Date.now()}`,
+            tapped: target.tapped,
+            faceUp: true,
+            underCards: u.underCards || [],
+            ignored: false,
+            exLife: false,
+            isFreeCombined: false,
+            shieldOverlaySlot: undefined,
+          }))
+        : [
+            {
+              ...target,
+              isFreeCombined: false,
+              tapped: target.tapped,
+              faceUp: true,
+              underCards: [],
+              ignored: false,
+            },
+          ];
+
+    const nextBZ = freshBZ.flatMap((c) =>
+      c.instanceId === target.instanceId ? restoredParts : [c]
+    );
+
+    setSelectedCard(null);
+    await updateMyState(
+      { battleZone: nextBZ },
+      true,
+      {
+        sound: 'ability',
+        cutIn: {
+          type: 'ability',
+          playerName: me.name,
+          card: restoredParts[0],
+          subText: `合体解除！${restoredParts.length}枚のカードに分離！`,
+        },
+      }
+    );
+  };
+
   const deck = (me?.deck || []) as BattleCardInstance[];
   const hand = (me?.hand || []) as BattleCardInstance[];
   const mana = (me?.mana || []) as BattleCardInstance[];
@@ -3069,6 +3272,69 @@ function BattleRoomContent() {
       if (fromZone === 'hand') nextHand = removeFrom(nextHand);
       if (fromZone === 'mana') nextMana = removeFrom(nextMana);
       if (fromZone === 'battleZone') {
+        if (card.isFreeCombined && toZone !== 'battleZone') {
+          nextBZ = removeFrom(nextBZ);
+          const rawParts = (card.underCards || []) as BattleCardInstance[];
+          const splitCards: BattleCardInstance[] =
+            rawParts.length > 0
+              ? rawParts.map((u, idx) => ({
+                  ...u,
+                  instanceId: u.instanceId || `${card.instanceId}-split-${idx}-${Date.now()}`,
+                  tapped: false,
+                  faceUp: toZone !== 'shields' && toZone !== 'deckTop' && toZone !== 'deckBottom',
+                  underCards: [],
+                  ignored: false,
+                  exLife: false,
+                  isFreeCombined: false,
+                  shieldOverlaySlot:
+                    toZone === 'shields' ? getNextEmptyOrNewSlot(nextShields) : undefined,
+                }))
+              : [
+                  {
+                    ...card,
+                    isFreeCombined: false,
+                    tapped: false,
+                    faceUp: toZone !== 'shields' && toZone !== 'deckTop' && toZone !== 'deckBottom',
+                    underCards: [],
+                    ignored: false,
+                    exLife: false,
+                  },
+                ];
+
+          if (toZone === 'hand') nextHand = [...nextHand, ...splitCards];
+          if (toZone === 'mana') nextMana = [...nextMana, ...splitCards];
+          if (toZone === 'shields' || toZone === 'shieldsFaceUp') {
+            nextShields = [...nextShields, ...splitCards];
+          }
+          if (toZone === 'graveyard') nextGrave = [...nextGrave, ...splitCards];
+          if (toZone === 'deckTop') nextDeck.unshift(...splitCards);
+          if (toZone === 'deckBottom') nextDeck.push(...splitCards);
+
+          setSelectedCard(null);
+          setSelectedGraveCard(null);
+          setInspectedShieldSlot(null);
+          await updateMyState(
+            {
+              deck: nextDeck,
+              hand: nextHand,
+              mana: nextMana,
+              shields: nextShields,
+              battleZone: nextBZ,
+              graveyard: nextGrave,
+            },
+            true,
+            {
+              cutIn: overrideCutIn ?? {
+                type: 'ability',
+                playerName: me.name,
+                card: splitCards[0],
+                subText: `${splitCards.length}枚に分離して移動！`,
+              },
+            }
+          );
+          return;
+        }
+
         nextBZ = removeFrom(nextBZ);
         // D2フィールドが場を離れる時、下敷きカードは墓地へ送る
         if (isD2FieldCard(card) && toZone !== 'battleZone' && card.underCards && card.underCards.length > 0) {
@@ -7371,6 +7637,29 @@ const handleAttackDeclare = async (
                   >
                     🎯 攻撃先を指定して攻撃（盾・相手キャラ）
                   </button>
+                  {canUseFreeCombineButton(selectedCard.card) && (
+                    <button
+                      onClick={() => {
+                        const base = selectedCard.card;
+                        setSelectedCard(null);
+                        setFreeCombineModal({
+                          baseCard: base,
+                          selectedPartnerIds: [],
+                        });
+                      }}
+                      className="py-2.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 rounded col-span-2 text-sm font-extrabold shadow"
+                    >
+                      🧩 合体する（2〜3枚組）
+                    </button>
+                  )}
+                  {selectedCard.card.isFreeCombined && (
+                    <button
+                      onClick={() => handleSeparateFreeCombine(selectedCard.card)}
+                      className="py-2.5 bg-amber-600 hover:bg-amber-500 text-white rounded col-span-2 text-sm font-extrabold shadow"
+                    >
+                      💥 合体解除（元に戻す）
+                    </button>
+                  )}
 
                   {selectedCard.card.isSuperDimension && (
                     <>
@@ -9586,6 +9875,115 @@ const handleAttackDeclare = async (
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {freeCombineModal && !isSpectator && (() => {
+        const baseDisp = getEffectiveCardDisplay(freeCombineModal.baseCard);
+        const candidates = getFreeCombinePartners(freeCombineModal.baseCard);
+        const totalSelectedCount = 1 + freeCombineModal.selectedPartnerIds.length;
+        const canConfirm =
+          freeCombineModal.selectedPartnerIds.length >= 1 &&
+          freeCombineModal.selectedPartnerIds.length <= 2;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+            onClick={() => setFreeCombineModal(null)}
+          >
+            <div
+              className="bg-slate-900 border border-emerald-500/60 rounded-2xl max-w-2xl w-full p-5 space-y-4 text-white max-h-[88vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+                <div>
+                  <h3 className="text-lg font-extrabold text-emerald-300">
+                    🧩 自由合体：合体先を選択（2枚組・3枚組）
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    基準カード：「{baseDisp.name}」／ 選択中：{totalSelectedCount}枚（あと{' '}
+                    {Math.max(0, 2 - freeCombineModal.selectedPartnerIds.length)} 枚まで追加可）
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFreeCombineModal(null)}
+                  className="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs"
+                >
+                  閉じる
+                </button>
+              </div>
+
+              {candidates.length === 0 ? (
+                <div className="py-8 text-center text-sm text-slate-400">
+                  バトルゾーンに合体できる他の「自由」カードがありません。
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {candidates.map((cand) => {
+                    const cDisp = getEffectiveCardDisplay(cand);
+                    const isPicked = freeCombineModal.selectedPartnerIds.includes(
+                      cand.instanceId
+                    );
+                    const disabledPick =
+                      !isPicked && freeCombineModal.selectedPartnerIds.length >= 2;
+
+                    return (
+                      <button
+                        key={cand.instanceId}
+                        type="button"
+                        disabled={disabledPick}
+                        onClick={() => toggleFreeCombinePartner(cand.instanceId)}
+                        className={`p-2.5 rounded-xl border text-left transition space-y-2 ${
+                          isPicked
+                            ? 'bg-emerald-950/80 border-emerald-400 ring-2 ring-emerald-400'
+                            : disabledPick
+                            ? 'bg-slate-800/40 border-slate-700 opacity-45 cursor-not-allowed'
+                            : 'bg-slate-800/90 border-slate-600 hover:border-emerald-400/70'
+                        }`}
+                      >
+                        <img
+                          src={cDisp.imageUrl || '/placeholder-card.png'}
+                          alt={cDisp.name}
+                          className="w-full h-32 object-cover rounded-lg bg-slate-900"
+                        />
+                        <div className="text-xs font-bold truncate">{cDisp.name}</div>
+                        <div className="text-[11px] font-semibold">
+                          {isPicked ? (
+                            <span className="text-emerald-300">✓ 選択中</span>
+                          ) : (
+                            <span className="text-slate-400">タップして選択</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2 border-t border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setFreeCombineModal(null)}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={!canConfirm || isFreeCombiningBusy}
+                  onClick={handleConfirmFreeCombine}
+                  className="px-5 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-500 text-slate-950 font-extrabold rounded-lg text-sm"
+                >
+                  {isFreeCombiningBusy
+                    ? '合体中...'
+                    : canConfirm
+                    ? `${totalSelectedCount}枚で合体を確定する`
+                    : '合体先を1〜2枚選択してください'}
+                </button>
+              </div>
             </div>
           </div>
         );

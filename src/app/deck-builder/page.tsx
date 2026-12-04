@@ -13,6 +13,8 @@ interface BuilderCardItem {
   count: number;
   isShieldTrigger: boolean;
   isD2Field: boolean;
+  isFreeCombine: boolean;
+  freeCombineGroupId: string;
 }
 
 interface BuilderSdItem {
@@ -25,6 +27,15 @@ interface BuilderSdItem {
   backImageUrl: string;
   backHorizontal: boolean;
   backRotationDeg: number;
+  isFreeCombine: boolean;
+  freeCombineGroupId: string;
+}
+
+interface FreeCombineGroup {
+  id: string;
+  name: string;
+  combinedCardName: string;
+  imageUrl: string;
 }
 
 function DeckBuilderContent() {
@@ -36,13 +47,15 @@ function DeckBuilderContent() {
   const [description, setDescription] = useState('');
   const [items, setItems] = useState<BuilderCardItem[]>([]);
   const [sdItems, setSdItems] = useState<BuilderSdItem[]>([]);
+  const [freeGroups, setFreeGroups] = useState<FreeCombineGroup[]>([]);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sdUploadingKey, setSdUploadingKey] = useState<string | null>(null);
+  const [groupUploadingId, setGroupUploadingId] = useState<string | null>(null);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [singleUrl, setSingleUrl] = useState('');
 
-  // 編集モードの場合、Supabaseから対象デッキを読み込んでメインカードと超次元カードに振り分け
+  // 編集モードの場合、Supabaseから対象デッキを読み込んでメインカード・超次元カード・自由合体グループを復元
   useEffect(() => {
     if (!editId) return;
     setLoadingEdit(true);
@@ -59,9 +72,34 @@ function DeckBuilderContent() {
 
         const grouped: BuilderCardItem[] = [];
         const loadedSd: BuilderSdItem[] = [];
+        const loadedGroupMap = new Map<string, FreeCombineGroup>();
         const deckCards = (deck.cards || []) as CardData[];
 
+        const registerGroupFromCard = (card: CardData) => {
+          if (!card.isFreeCombine || !card.freeCombineGroupId) return;
+          if (!loadedGroupMap.has(card.freeCombineGroupId)) {
+            loadedGroupMap.set(card.freeCombineGroupId, {
+              id: card.freeCombineGroupId,
+              name:
+                card.freeCombineGroupName ||
+                `合体グループ ${loadedGroupMap.size + 1}`,
+              combinedCardName: card.freeCombineName || '',
+              imageUrl: card.freeCombineImageUrl || '',
+            });
+          } else {
+            const existingGroup = loadedGroupMap.get(card.freeCombineGroupId)!;
+            if (!existingGroup.imageUrl && card.freeCombineImageUrl) {
+              existingGroup.imageUrl = card.freeCombineImageUrl;
+            }
+            if (!existingGroup.combinedCardName && card.freeCombineName) {
+              existingGroup.combinedCardName = card.freeCombineName;
+            }
+          }
+        };
+
         deckCards.forEach((card) => {
+          registerGroupFromCard(card);
+
           if (card.isSuperDimension) {
             loadedSd.push({
               tempId: Math.random().toString(36).substring(2, 9),
@@ -73,12 +111,21 @@ function DeckBuilderContent() {
               backImageUrl: card.backImageUrl || '',
               backHorizontal: !!card.backHorizontal,
               backRotationDeg: card.backRotationDeg || 0,
+              isFreeCombine: !!card.isFreeCombine,
+              freeCombineGroupId: card.freeCombineGroupId || '',
             });
             return;
           }
 
+          const cardGroupId = card.isFreeCombine ? card.freeCombineGroupId || '' : '';
           const existing = grouped.find(
-            (g) => g.imageUrl === card.imageUrl && g.name === card.name
+            (g) =>
+              g.imageUrl === card.imageUrl &&
+              g.name === card.name &&
+              g.isShieldTrigger === !!card.isShieldTrigger &&
+              g.isD2Field === (!!card.isD2Field || card.type === 'field') &&
+              g.isFreeCombine === !!card.isFreeCombine &&
+              g.freeCombineGroupId === cardGroupId
           );
           if (existing) {
             existing.count += 1;
@@ -90,12 +137,15 @@ function DeckBuilderContent() {
               count: 1,
               isShieldTrigger: !!card.isShieldTrigger,
               isD2Field: !!card.isD2Field || card.type === 'field',
+              isFreeCombine: !!card.isFreeCombine,
+              freeCombineGroupId: cardGroupId,
             });
           }
         });
 
         setItems(grouped);
         setSdItems(loadedSd);
+        setFreeGroups(Array.from(loadedGroupMap.values()));
       })
       .catch((err) => {
         console.error(err);
@@ -105,6 +155,179 @@ function DeckBuilderContent() {
   }, [editId, router]);
 
   const totalCards = items.reduce((sum, item) => sum + item.count, 0);
+
+  // ================= 自由合体グループ操作 =================
+  const createNewFreeGroup = (): FreeCombineGroup => {
+    const nextIndex = freeGroups.length + 1;
+    const newGroup: FreeCombineGroup = {
+      id: `fg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      name: `合体グループ ${nextIndex}`,
+      combinedCardName: '',
+      imageUrl: '',
+    };
+    setFreeGroups((prev) => [...prev, newGroup]);
+    return newGroup;
+  };
+
+  const handleAddFreeGroup = () => {
+    createNewFreeGroup();
+  };
+
+  const handleUpdateFreeGroup = <K extends keyof FreeCombineGroup>(
+    groupId: string,
+    field: K,
+    value: FreeCombineGroup[K]
+  ) => {
+    setFreeGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, [field]: value } : g))
+    );
+  };
+
+  const handleRemoveFreeGroup = (groupId: string) => {
+    setFreeGroups((prev) => prev.filter((g) => g.id !== groupId));
+    setItems((prev) =>
+      prev.map((item) =>
+        item.freeCombineGroupId === groupId
+          ? { ...item, freeCombineGroupId: '' }
+          : item
+      )
+    );
+    setSdItems((prev) =>
+      prev.map((sd) =>
+        sd.freeCombineGroupId === groupId
+          ? { ...sd, freeCombineGroupId: '' }
+          : sd
+      )
+    );
+  };
+
+  const handleUploadFreeGroupImage = async (groupId: string, file?: File) => {
+    if (!file) return;
+    setGroupUploadingId(groupId);
+    try {
+      const publicUrl = await uploadCardImageToSupabase(file, 'deck-cards', 960);
+      const cleanName = file.name.replace(/\.[^/.]+$/, '');
+      setFreeGroups((prev) =>
+        prev.map((g) =>
+          g.id === groupId
+            ? {
+                ...g,
+                imageUrl: publicUrl,
+                combinedCardName: g.combinedCardName || cleanName || '',
+              }
+            : g
+        )
+      );
+    } catch (err) {
+      console.error(err);
+      alert('合体後画像のアップロードに失敗しました');
+    } finally {
+      setGroupUploadingId(null);
+    }
+  };
+
+  // メインカードの「自由」ON/OFF切替
+  const handleToggleMainFreeCombine = (tempId: string, checked: boolean) => {
+    if (!checked) {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId
+            ? { ...item, isFreeCombine: false, freeCombineGroupId: '' }
+            : item
+        )
+      );
+      return;
+    }
+
+    let targetGroupId = freeGroups[0]?.id || '';
+    if (!targetGroupId) {
+      const created = createNewFreeGroup();
+      targetGroupId = created.id;
+    }
+
+    setItems((prev) =>
+      prev.map((item) =>
+        item.tempId === tempId
+          ? {
+              ...item,
+              isFreeCombine: true,
+              freeCombineGroupId: item.freeCombineGroupId || targetGroupId,
+            }
+          : item
+      )
+    );
+  };
+
+  // 超次元カードの「自由」ON/OFF切替
+  const handleToggleSdFreeCombine = (tempId: string, checked: boolean) => {
+    if (!checked) {
+      setSdItems((prev) =>
+        prev.map((sd) =>
+          sd.tempId === tempId
+            ? { ...sd, isFreeCombine: false, freeCombineGroupId: '' }
+            : sd
+        )
+      );
+      return;
+    }
+
+    let targetGroupId = freeGroups[0]?.id || '';
+    if (!targetGroupId) {
+      const created = createNewFreeGroup();
+      targetGroupId = created.id;
+    }
+
+    setSdItems((prev) =>
+      prev.map((sd) =>
+        sd.tempId === tempId
+          ? {
+              ...sd,
+              isFreeCombine: true,
+              freeCombineGroupId: sd.freeCombineGroupId || targetGroupId,
+            }
+          : sd
+      )
+    );
+  };
+
+  // グループプルダウン変更時（「__NEW__」を選んだら新規グループ作成して即割り当て）
+  const handleSelectMainGroup = (tempId: string, value: string) => {
+    if (value === '__NEW__') {
+      const created = createNewFreeGroup();
+      setItems((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId
+            ? { ...item, freeCombineGroupId: created.id }
+            : item
+        )
+      );
+      return;
+    }
+    setItems((prev) =>
+      prev.map((item) =>
+        item.tempId === tempId ? { ...item, freeCombineGroupId: value } : item
+      )
+    );
+  };
+
+  const handleSelectSdGroup = (tempId: string, value: string) => {
+    if (value === '__NEW__') {
+      const created = createNewFreeGroup();
+      setSdItems((prev) =>
+        prev.map((sd) =>
+          sd.tempId === tempId
+            ? { ...sd, freeCombineGroupId: created.id }
+            : sd
+        )
+      );
+      return;
+    }
+    setSdItems((prev) =>
+      prev.map((sd) =>
+        sd.tempId === tempId ? { ...sd, freeCombineGroupId: value } : sd
+      )
+    );
+  };
 
   // 複数枚の画像を一括で圧縮＆Supabase Storageへアップロードして公開URLを取得
   const handleMultipleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -127,6 +350,8 @@ function DeckBuilderContent() {
           count: 4,
           isShieldTrigger: false,
           isD2Field: false,
+          isFreeCombine: false,
+          freeCombineGroupId: '',
         });
       }
 
@@ -153,6 +378,8 @@ function DeckBuilderContent() {
         count: 4,
         isShieldTrigger: false,
         isD2Field: false,
+        isFreeCombine: false,
+        freeCombineGroupId: '',
       },
     ]);
     setSingleUrl('');
@@ -196,6 +423,8 @@ function DeckBuilderContent() {
         backImageUrl: '',
         backHorizontal: false,
         backRotationDeg: 0,
+        isFreeCombine: false,
+        freeCombineGroupId: '',
       },
     ]);
   };
@@ -254,7 +483,33 @@ function DeckBuilderContent() {
     }
   };
 
-  // Supabaseの共有デッキ一覧に保存（枚数制限なし・自由枚数＋超次元カードを1デッキとして保存）
+  // グループごとの所属カード一覧を取得（表示・バリデーション用）
+  const getGroupMembers = (groupId: string) => {
+    const mainMembers = items
+      .filter((i) => i.isFreeCombine && i.freeCombineGroupId === groupId)
+      .map((i) => ({
+        key: `main-${i.tempId}`,
+        zone: 'メイン' as const,
+        name: i.name || 'カード',
+        imageUrl: i.imageUrl,
+        count: i.count,
+      }));
+    const sdMembers = sdItems
+      .filter((s) => s.isFreeCombine && s.freeCombineGroupId === groupId)
+      .map((s) => ({
+        key: `sd-${s.tempId}`,
+        zone: '超次元' as const,
+        name: s.frontName || '超次元カード',
+        imageUrl: s.frontImageUrl,
+        count: 1,
+      }));
+    return [...mainMembers, ...sdMembers];
+  };
+
+  const hasAnyFreeCombineCard =
+    items.some((i) => i.isFreeCombine) || sdItems.some((s) => s.isFreeCombine);
+
+  // Supabaseの共有デッキ一覧に保存（枚数制限なし・自由枚数＋超次元カード＋自由合体設定を1デッキとして保存）
   const handleSaveDeck = async () => {
     if (!deckName.trim()) return alert('デッキ名を入力してください');
     if (totalCards < 1) {
@@ -267,10 +522,38 @@ function DeckBuilderContent() {
       }
     }
 
+    // 「自由」がONなのにグループ未選択のカードをチェック
+    const unassignedMain = items.find((i) => i.isFreeCombine && !i.freeCombineGroupId);
+    const unassignedSd = sdItems.find((s) => s.isFreeCombine && !s.freeCombineGroupId);
+    if (unassignedMain || unassignedSd) {
+      return alert(
+        '「自由」にチェックが入っているカードは、合体グループを選択してください。'
+      );
+    }
+
+    // 所属カードがある自由グループに合体後画像が登録されているか確認
+    const usedGroupIds = new Set<string>([
+      ...items.filter((i) => i.isFreeCombine && i.freeCombineGroupId).map((i) => i.freeCombineGroupId),
+      ...sdItems.filter((s) => s.isFreeCombine && s.freeCombineGroupId).map((s) => s.freeCombineGroupId),
+    ]);
+
+    const missingImageGroups = freeGroups.filter(
+      (g) => usedGroupIds.has(g.id) && !g.imageUrl.trim()
+    );
+    if (missingImageGroups.length > 0) {
+      const names = missingImageGroups.map((g) => `「${g.name || '名称未設定'}」`).join('、');
+      return alert(
+        `自由合体グループ ${names} に合体後の画像が登録されていません。グループ設定欄から合体後画像を1枚登録してください。`
+      );
+    }
+
+    const groupMap = new Map(freeGroups.map((g) => [g.id, g]));
+
     setSaving(true);
     try {
       const cards: CardData[] = [];
       items.forEach((item, idx) => {
+        const group = item.isFreeCombine ? groupMap.get(item.freeCombineGroupId) : undefined;
         for (let i = 0; i < item.count; i++) {
           cards.push({
             id: `custom-${idx}`,
@@ -284,11 +567,24 @@ function DeckBuilderContent() {
             isShieldTrigger: item.isShieldTrigger,
             isD2Field: item.isD2Field,
             imageUrl: item.imageUrl,
+            ...(item.isFreeCombine && group
+              ? {
+                  isFreeCombine: true,
+                  freeCombineGroupId: group.id,
+                  freeCombineGroupName: group.name.trim() || '合体グループ',
+                  freeCombineImageUrl: group.imageUrl.trim(),
+                  freeCombineName:
+                    group.combinedCardName.trim() || group.name.trim() || '合体カード',
+                }
+              : {
+                  isFreeCombine: false,
+                }),
           });
         }
       });
 
       sdItems.forEach((sd, idx) => {
+        const group = sd.isFreeCombine ? groupMap.get(sd.freeCombineGroupId) : undefined;
         cards.push({
           id: `sd-${idx}-${Date.now()}`,
           name: sd.frontName.trim() || `超次元カード ${idx + 1}`,
@@ -306,6 +602,18 @@ function DeckBuilderContent() {
           backHorizontal: sd.backHorizontal,
           frontRotationDeg: sd.frontRotationDeg,
           backRotationDeg: sd.backRotationDeg,
+          ...(sd.isFreeCombine && group
+            ? {
+                isFreeCombine: true,
+                freeCombineGroupId: group.id,
+                freeCombineGroupName: group.name.trim() || '合体グループ',
+                freeCombineImageUrl: group.imageUrl.trim(),
+                freeCombineName:
+                  group.combinedCardName.trim() || group.name.trim() || '合体カード',
+              }
+            : {
+                isFreeCombine: false,
+              }),
         });
       });
 
@@ -462,7 +770,9 @@ function DeckBuilderContent() {
             {items.map((item) => (
               <div
                 key={item.tempId}
-                className="relative bg-slate-900 border border-slate-700 rounded-lg p-2 flex flex-col items-center space-y-2"
+                className={`relative bg-slate-900 border rounded-lg p-2 flex flex-col items-center space-y-2 ${
+                  item.isFreeCombine ? 'border-emerald-400/80' : 'border-slate-700'
+                }`}
               >
                 <button
                   type="button"
@@ -551,7 +861,39 @@ function DeckBuilderContent() {
                       🌀D2フィールド
                     </span>
                   </label>
+
+                  <label className="flex items-center gap-1 text-[11px] cursor-pointer text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={item.isFreeCombine}
+                      onChange={(e) =>
+                        handleToggleMainFreeCombine(item.tempId, e.target.checked)
+                      }
+                    />
+                    <span className={item.isFreeCombine ? 'text-emerald-400 font-bold' : ''}>
+                      🔗自由
+                    </span>
+                  </label>
                 </div>
+
+                {/* 自由チェックON時：合体グループ選択 */}
+                {item.isFreeCombine && (
+                  <div className="w-full pt-1 border-t border-emerald-500/30">
+                    <select
+                      value={item.freeCombineGroupId}
+                      onChange={(e) => handleSelectMainGroup(item.tempId, e.target.value)}
+                      className="w-full px-1.5 py-1 bg-emerald-950/80 border border-emerald-500/60 rounded text-[11px] text-emerald-200 focus:outline-none"
+                    >
+                      <option value="">-- グループ選択 --</option>
+                      {freeGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name || '名称未設定グループ'}
+                        </option>
+                      ))}
+                      <option value="__NEW__">＋ 新しいグループを作成</option>
+                    </select>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -583,19 +925,59 @@ function DeckBuilderContent() {
               {sdItems.map((sd, idx) => (
                 <div
                   key={sd.tempId}
-                  className="relative bg-slate-900/95 border border-purple-400/60 rounded-xl p-3 space-y-2.5"
+                  className={`relative bg-slate-900/95 border rounded-xl p-3 space-y-2.5 ${
+                    sd.isFreeCombine ? 'border-emerald-400/80' : 'border-purple-400/60'
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-purple-300">
                       🌌 超次元 #{idx + 1}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveSdSlot(sd.tempId)}
-                      className="px-2 py-0.5 bg-rose-700 hover:bg-rose-600 text-white rounded text-[11px] font-bold"
-                    >
-                      ✕ 削除
-                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1.5 text-xs cursor-pointer text-slate-200 bg-slate-800 px-2 py-1 rounded border border-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={sd.isFreeCombine}
+                          onChange={(e) =>
+                            handleToggleSdFreeCombine(sd.tempId, e.target.checked)
+                          }
+                        />
+                        <span
+                          className={
+                            sd.isFreeCombine ? 'text-emerald-400 font-extrabold' : ''
+                          }
+                        >
+                          🔗自由（合体対象）
+                        </span>
+                      </label>
+
+                      {sd.isFreeCombine && (
+                        <select
+                          value={sd.freeCombineGroupId}
+                          onChange={(e) =>
+                            handleSelectSdGroup(sd.tempId, e.target.value)
+                          }
+                          className="px-2 py-1 bg-emerald-950/90 border border-emerald-500/60 rounded text-xs text-emerald-200 focus:outline-none"
+                        >
+                          <option value="">-- グループ選択 --</option>
+                          {freeGroups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name || '名称未設定グループ'}
+                            </option>
+                          ))}
+                          <option value="__NEW__">＋ 新しいグループを作成</option>
+                        </select>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSdSlot(sd.tempId)}
+                        className="px-2 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded text-[11px] font-bold"
+                      >
+                        ✕ 削除
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -760,6 +1142,203 @@ function DeckBuilderContent() {
             </div>
           )}
         </div>
+
+        {/* ================= 自由合体グループ設定セクション（メイン・超次元共通） ================= */}
+        {(hasAnyFreeCombineCard || freeGroups.length > 0) && (
+          <div className="bg-emerald-950/35 border-2 border-emerald-500/60 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-emerald-300">
+                  🔗 自由合体グループ設定（2枚組・3枚組対応 / メイン・超次元共通）
+                </h2>
+                <p className="text-[11px] text-slate-300">
+                  「自由」を付けたカード同士を同じグループに指定し、各グループに「合体後の画像」を1枚登録してください。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddFreeGroup}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-lg text-xs shadow transition shrink-0"
+              >
+                ＋ 合体グループを追加
+              </button>
+            </div>
+
+            {freeGroups.length === 0 ? (
+              <div className="text-xs text-slate-400 text-center py-3">
+                まだ合体グループがありません。「＋ 合体グループを追加」またはカードの「自由」チェックから作成できます。
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {freeGroups.map((group, idx) => {
+                  const members = getGroupMembers(group.id);
+                  return (
+                    <div
+                      key={group.id}
+                      className="bg-slate-900/95 border border-emerald-400/60 rounded-xl p-3 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                          <span className="text-xs font-extrabold text-emerald-300 shrink-0">
+                            🔗 グループ #{idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={group.name}
+                            onChange={(e) =>
+                              handleUpdateFreeGroup(group.id, 'name', e.target.value)
+                            }
+                            placeholder="グループ名（例：ゴッドペアA）"
+                            className="flex-1 px-2.5 py-1 bg-slate-800 border border-slate-700 rounded text-xs focus:outline-none focus:border-emerald-400"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFreeGroup(group.id)}
+                          className="px-2 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded text-[11px] font-bold"
+                        >
+                          ✕ グループ削除
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                        {/* 左：合体後の画像・名前 */}
+                        <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3 flex flex-col items-center space-y-2">
+                          <span className="text-[11px] font-extrabold text-emerald-300">
+                            合体後のカード画像（1枚登録・通常サイズ表示）
+                          </span>
+
+                          <div className="w-24 h-32 flex items-center justify-center bg-slate-950 rounded-lg border border-slate-600 overflow-hidden">
+                            {group.imageUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={group.imageUrl}
+                                alt={group.combinedCardName || group.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <span className="text-[10px] text-amber-300 text-center px-2">
+                                合体後画像
+                                <br />
+                                未登録
+                              </span>
+                            )}
+                          </div>
+
+                          <label className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded text-center cursor-pointer">
+                            {groupUploadingId === group.id
+                              ? 'アップロード中...'
+                              : '📷 合体後の画像を選ぶ'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                handleUploadFreeGroupImage(
+                                  group.id,
+                                  e.target.files?.[0]
+                                )
+                              }
+                            />
+                          </label>
+
+                          <input
+                            type="text"
+                            value={group.imageUrl}
+                            onChange={(e) =>
+                              handleUpdateFreeGroup(group.id, 'imageUrl', e.target.value)
+                            }
+                            placeholder="または合体後画像URLを直接入力"
+                            className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-[11px]"
+                          />
+
+                          <input
+                            type="text"
+                            value={group.combinedCardName}
+                            onChange={(e) =>
+                              handleUpdateFreeGroup(
+                                group.id,
+                                'combinedCardName',
+                                e.target.value
+                              )
+                            }
+                            placeholder="合体後のカード名（任意・未入力ならグループ名）"
+                            className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs text-center"
+                          />
+                        </div>
+
+                        {/* 右：所属しているカード一覧 */}
+                        <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-extrabold text-slate-200">
+                              このグループに所属するカード
+                            </span>
+                            <span className="text-[11px] text-emerald-300 font-bold">
+                              {members.length}種類
+                            </span>
+                          </div>
+
+                          {members.length === 0 ? (
+                            <p className="text-[11px] text-slate-400 py-4 text-center">
+                              メインまたは超次元カードで「🔗自由」にチェックを入れ、このグループを選択してください。
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                              {members.map((m) => (
+                                <div
+                                  key={m.key}
+                                  className="flex items-center gap-2 bg-slate-900/90 border border-slate-700 rounded p-1.5"
+                                >
+                                  {m.imageUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={m.imageUrl}
+                                      alt={m.name}
+                                      className="w-8 h-11 object-cover rounded border border-slate-600 shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-8 h-11 bg-slate-800 rounded border border-slate-600 shrink-0 flex items-center justify-center text-[9px] text-slate-400">
+                                      NoImg
+                                    </div>
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                          m.zone === '超次元'
+                                            ? 'bg-purple-700 text-purple-100'
+                                            : 'bg-sky-700 text-sky-100'
+                                        }`}
+                                      >
+                                        {m.zone}
+                                      </span>
+                                      <span className="text-xs font-bold text-slate-100 truncate">
+                                        {m.name}
+                                      </span>
+                                    </div>
+                                    {m.zone === 'メイン' && (
+                                      <div className="text-[10px] text-slate-400">
+                                        デッキ投入枚数: {m.count}枚
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <p className="text-[10px] text-slate-400 pt-1">
+                            ※ 盤面では「自由」が付いたカード同士で2枚組・3枚組の合体が可能です。
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 保存ボタン */}
         <button

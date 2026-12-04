@@ -23,6 +23,12 @@ export interface CardData {
   backHorizontal?: boolean;
   frontRotationDeg?: number;
   backRotationDeg?: number;
+  // 自由合体（2枚組・3枚組対応）用データ（メイン・超次元共通）
+  isFreeCombine?: boolean;
+  freeCombineGroupId?: string;
+  freeCombineGroupName?: string;
+  freeCombineImageUrl?: string;
+  freeCombineName?: string;
   aiEffects?: {
     onPlayLookDeck?: number;
     onPlayText?: string;
@@ -43,6 +49,8 @@ export interface CardInstance extends CardData {
   d2Switched?: boolean;
   sdAwakened?: boolean;
   equippedWeapons?: CardInstance[];
+  // 盤面で現在「自由合体」状態のカードかどうか
+  isFreeCombined?: boolean;
 }
 
 export interface PlayerState {
