@@ -593,6 +593,8 @@ function BattleRoomContent() {
   const [inspectRotationDeg, setInspectRotationDeg] = useState<number>(0);
   const [selectedRotationDeg, setSelectedRotationDeg] = useState<number>(0);
   const [revealSealsInModal, setRevealSealsInModal] = useState(false);
+  const [deckSendMenuOpen, setDeckSendMenuOpen] = useState(false);
+  const [battleEvolutionBase, setBattleEvolutionBase] = useState<BattleCardInstance | null>(null);
 
   // 相手クリーチャータップ時の「このクリーチャーを選択」枝分かれメニュー開閉
   const [showTargetMoveMenu, setShowTargetMoveMenu] = useState<boolean>(false);
@@ -6456,6 +6458,90 @@ const handleAttackDeclare = async (
           </div>
         </div>
       )}
+      {/* ================= バトルゾーンのカードを進化元にして進化先を選ぶモーダル ================= */}
+      {!isSpectator && battleEvolutionBase && (
+        <div
+          onClick={() => setBattleEvolutionBase(null)}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-3 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 max-w-md w-full max-h-[85vh] overflow-y-auto space-y-3 shadow-2xl"
+          >
+            <div className="text-center space-y-1">
+              <div className="text-sm font-black text-amber-400">
+                🔥 「{battleEvolutionBase.name}」の上に重ねる進化先を選択
+              </div>
+              <div className="text-[11px] text-slate-300">
+                手札・墓地・マナから上に乗せるカードをタップしてください
+              </div>
+            </div>
+
+            {(['hand', 'graveyard', 'mana'] as const).map((zoneKey) => {
+              const zoneCards =
+                zoneKey === 'hand' ? hand : zoneKey === 'graveyard' ? graveyard : mana;
+              const zoneLabel =
+                zoneKey === 'hand' ? '手札' : zoneKey === 'graveyard' ? '墓地' : 'マナ';
+              if (zoneCards.length === 0) return null;
+              return (
+                <div key={zoneKey} className="space-y-1.5">
+                  <div className="text-xs font-extrabold text-sky-300 border-b border-slate-700 pb-0.5">
+                    {zoneLabel}（{zoneCards.length}枚）
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {zoneCards.map((cand) => (
+                      <button
+                        key={cand.instanceId}
+                        type="button"
+                        onClick={() => {
+                          const base = battleEvolutionBase;
+                          setBattleEvolutionBase(null);
+                          setEvolutionBuilder({
+                            evolvingCard: cand,
+                            fromZone: zoneKey,
+                            activeTab: 'battleZone',
+                            selectedMaterials: [
+                              {
+                                card: base,
+                                sourceZone: 'battleZone',
+                              },
+                            ],
+                          });
+                        }}
+                        className="bg-slate-800 hover:bg-amber-500/20 border border-slate-600 hover:border-amber-400 rounded-lg p-1 flex flex-col items-center text-center transition"
+                      >
+                        {cand.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={cand.imageUrl}
+                            alt={cand.name}
+                            className="w-12 h-16 object-contain rounded bg-black"
+                          />
+                        ) : (
+                          <div className="w-12 h-16 bg-slate-950 rounded flex items-center justify-center text-[9px] text-slate-400">
+                            画像なし
+                          </div>
+                        )}
+                        <span className="text-[9px] font-bold text-slate-200 line-clamp-1 mt-1">
+                          {cand.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setBattleEvolutionBase(null)}
+              className="w-full py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-extrabold text-white"
+            >
+              キャンセル
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ================= 自分のカード超拡大＆全ゾーン万能移動モーダル ================= */}
       {!isSpectator && selectedCard && (
@@ -7207,62 +7293,136 @@ const handleAttackDeclare = async (
                 <div className="text-[10px] text-slate-400 text-center">
                   このカードを別の場所へ送る
                 </div>
-                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
-                  {selectedCard.zone !== 'hand' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'hand')}
-                      className="py-2 bg-slate-700 hover:bg-slate-600 rounded"
-                    >
-                      手札へ
-                    </button>
-                  )}
-                  {selectedCard.zone !== 'battleZone' &&
-                    selectedCard.zone !== 'hand' &&
-                    selectedCard.zone !== 'mana' && (
-                      <button
-                        onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'battleZone')}
-                        className="py-2 bg-amber-600 hover:bg-amber-500 rounded"
-                      >
-                        場へ出す
-                      </button>
-                    )}
-                  {selectedCard.zone !== 'mana' && selectedCard.zone !== 'hand' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'mana')}
-                      className="py-2 bg-lime-700 hover:bg-lime-600 rounded"
-                    >
-                      マナへ
-                    </button>
-                  )}
-                  {selectedCard.zone !== 'graveyard' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'graveyard')}
-                      className="py-2 bg-rose-800 hover:bg-rose-700 rounded"
-                    >
-                      墓地へ
-                    </button>
-                  )}
-                  {selectedCard.zone !== 'shields' && (
-                    <button
-                      onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'shields')}
-                      className="py-2 bg-amber-800 hover:bg-amber-700 rounded"
-                    >
-                      シールドへ(裏向き)
-                    </button>
-                  )}
+                <div className="grid grid-cols-3 gap-1.5 text-xs font-extrabold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = selectedCard.card;
+                    const z = selectedCard.zone;
+                    setSelectedCard(null);
+                    setDeckSendMenuOpen(false);
+                    moveCard(c, z, 'hand');
+                  }}
+                  className="py-2.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-white transition"
+                >
+                  手札へ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = selectedCard.card;
+                    const z = selectedCard.zone;
+                    setSelectedCard(null);
+                    setDeckSendMenuOpen(false);
+                    moveCard(c, z, 'mana');
+                  }}
+                  className="py-2.5 bg-lime-700 hover:bg-lime-600 rounded-lg text-white transition"
+                >
+                  マナへ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = selectedCard.card;
+                    const z = selectedCard.zone;
+                    setSelectedCard(null);
+                    setDeckSendMenuOpen(false);
+                    moveCard(c, z, 'graveyard');
+                  }}
+                  className="py-2.5 bg-rose-800 hover:bg-rose-700 rounded-lg text-white transition"
+                >
+                  墓地へ
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = selectedCard.card;
+                    const z = selectedCard.zone;
+                    setSelectedCard(null);
+                    setDeckSendMenuOpen(false);
+                    moveCard(c, z, 'shields');
+                  }}
+                  className="py-2.5 bg-amber-800 hover:bg-amber-700 rounded-lg text-white transition"
+                >
+                  シールドへ(裏向き)
+                </button>
+
+                {/* 山札へ（タップで上・下に枝分かれ展開） */}
+                <button
+                  type="button"
+                  onClick={() => setDeckSendMenuOpen((prev) => !prev)}
+                  className={`py-2.5 rounded-lg text-white transition border ${
+                    deckSendMenuOpen
+                      ? 'bg-indigo-600 border-indigo-300 shadow'
+                      : 'bg-indigo-700 hover:bg-indigo-600 border-transparent'
+                  }`}
+                >
+                  📚 山札へ {deckSendMenuOpen ? '▲' : '▾'}
+                </button>
+
+                {/* 空いた1マスに「進化」ボタンを配置（バトルゾーン選択時） */}
+                {selectedCard.zone === 'battleZone' ? (
                   <button
-                    onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'deckTop')}
-                    className="py-2 bg-indigo-800 hover:bg-indigo-700 rounded"
+                    type="button"
+                    onClick={() => {
+                      const baseCard = selectedCard.card;
+                      setSelectedCard(null);
+                      setDeckSendMenuOpen(false);
+                      setBattleEvolutionBase(baseCard);
+                    }}
+                    className="py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 rounded-lg font-black shadow transition"
                   >
-                    山札の上へ
+                    🔥 進化する
                   </button>
+                ) : (
                   <button
-                    onClick={() => moveCard(selectedCard.card, selectedCard.zone, 'deckBottom')}
-                    className="py-2 bg-indigo-900 hover:bg-indigo-800 rounded"
+                    type="button"
+                    onClick={() => {
+                      const c = selectedCard.card;
+                      const z = selectedCard.zone;
+                      setSelectedCard(null);
+                      setDeckSendMenuOpen(false);
+                      moveCard(c, z, 'battleZone');
+                    }}
+                    className="py-2.5 bg-sky-700 hover:bg-sky-600 rounded-lg text-white transition"
                   >
-                    山札の下へ
+                    バトルゾーンへ
                   </button>
-                </div>
+                )}
+
+                {/* 「📚 山札へ」を押したときに枝分かれで出る 上・下 選択ボタン */}
+                {deckSendMenuOpen && (
+                  <div className="col-span-3 grid grid-cols-2 gap-1.5 pt-1 border-t border-indigo-400/40">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const c = selectedCard.card;
+                        const z = selectedCard.zone;
+                        setSelectedCard(null);
+                        setDeckSendMenuOpen(false);
+                        moveCard(c, z, 'deckTop');
+                      }}
+                      className="py-2 bg-indigo-800 hover:bg-indigo-700 border border-indigo-400/60 rounded-lg text-white font-extrabold transition"
+                    >
+                      ⬆️ 山札の上へ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const c = selectedCard.card;
+                        const z = selectedCard.zone;
+                        setSelectedCard(null);
+                        setDeckSendMenuOpen(false);
+                        moveCard(c, z, 'deckBottom');
+                      }}
+                      className="py-2 bg-indigo-800 hover:bg-indigo-700 border border-indigo-400/60 rounded-lg text-white font-extrabold transition"
+                    >
+                      ⬇️ 山札の下へ
+                    </button>
+                  </div>
+                )}
+              </div>
 
                 <div className="bg-amber-950/50 border border-amber-500/40 rounded-lg p-2 space-y-1.5">
                   <div className="text-[10px] font-bold text-amber-300 text-center">
