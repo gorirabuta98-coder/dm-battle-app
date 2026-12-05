@@ -104,6 +104,7 @@ interface TargetZoneCutIn {
 type ExtendedRoom = GameRoom & {
   matchStarted?: boolean;
   readyPlayers?: Record<string, boolean>;
+  roomLog?: { id: string; message: string; timestamp: number }[];
   pendingDirectAttack?: PendingDirectAttack | null;
   attackTarget?: ActiveAttackTarget | null;
   soundEvent?: { id: string; type: SoundEventType; timestamp: number } | null;
@@ -122,6 +123,11 @@ type ExtendedRoom = GameRoom & {
     cards: BattleCardInstance[];
   } | null;
   publicHandReveal?: PublicHandReveal | null;
+  gachinkoJudge?: {
+    id: string;
+    startedBy: string;
+    cards: Record<string, BattleCardInstance | null>;
+  } | null;
 };
 
 interface RoomUpdateMeta {
@@ -708,6 +714,7 @@ function BattleRoomContent() {
   const [sdOpen, setSdOpen] = useState<boolean>(false);
   const [selectedSdCard, setSelectedSdCard] = useState<BattleCardInstance | null>(null);
   const [oppSdOpen, setOppSdOpen] = useState<boolean>(false);
+  const [sdPreviewBackIds, setSdPreviewBackIds] = useState<Record<string, boolean>>({});
   // ウェポン装備先クリーチャー選択モーダル用（equippingWeapon には装備する超次元カード、equippingParentId には既に場にある装備カードIDが入る）
   const [equippingWeapon, setEquippingWeapon] = useState<{
     card: BattleCardInstance;
@@ -795,7 +802,7 @@ function BattleRoomContent() {
 
   const [evolutionBuilder, setEvolutionBuilder] = useState<{
     evolvingCard: BattleCardInstance;
-    fromZone: 'hand' | 'mana' | 'graveyard' | 'battleZone';
+    fromZone: 'hand' | 'mana' | 'graveyard' | 'battleZone' | 'superDimension';
     activeTab: EvolutionSourceZone;
     selectedMaterials: SelectedEvolutionMaterial[];
   } | null>(null);
@@ -925,6 +932,28 @@ function BattleRoomContent() {
     },
     [roomId]
   );
+
+  const appendRoomLog = async (message: string) => {
+    const trimmedMessage = message.trim();
+    if (!roomId || !trimmedMessage) return;
+
+    const timestamp = Date.now();
+    await applyRoomUpdate(
+      (current) => ({
+        ...current,
+        roomLog: [
+          ...(current.roomLog || []),
+          {
+            id: `log-${timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+            message: trimmedMessage,
+            timestamp,
+          },
+        ].slice(-100),
+      }),
+      undefined,
+      true
+    );
+  };
 
   const setInspectingStatus = async (text: string | null, force = false) => {
     if (!roomId) return;
@@ -3844,6 +3873,7 @@ const handleAttackDeclare = async (
       let nextHand = [...hand];
       let nextMana = [...mana];
       let nextGrave = [...graveyard];
+      let nextSD = [...((me.superDimension || []) as BattleCardInstance[])];
       let nextBZ = [...battleZone].filter((c) => c.instanceId !== evolvingCard.instanceId);
 
       if (fromZone === 'hand') {
@@ -3852,6 +3882,8 @@ const handleAttackDeclare = async (
         nextMana = nextMana.filter((c) => c.instanceId !== evolvingCard.instanceId);
       } else if (fromZone === 'graveyard') {
         nextGrave = nextGrave.filter((c) => c.instanceId !== evolvingCard.instanceId);
+      } else if (fromZone === 'superDimension') {
+        nextSD = nextSD.filter((c) => c.instanceId !== evolvingCard.instanceId);
       }
 
       const collectedUnderCards: BattleCardInstance[] = [];
@@ -3979,6 +4011,7 @@ const handleAttackDeclare = async (
           hand: nextHand,
           mana: nextMana,
           graveyard: nextGrave,
+          superDimension: nextSD,
           battleZone: nextBZ,
         },
         true,
@@ -3995,6 +4028,93 @@ const handleAttackDeclare = async (
     } finally {
       setIsEvolvingBusy(false);
     }
+  };
+
+  // 手札シャッフル
+  const handleShuffleHand = async () => {
+    if (!me || isSpectator || hand.length <= 1) return;
+    const nextHand = [...hand];
+    for (let i = nextHand.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [nextHand[i], nextHand[j]] = [nextHand[j], nextHand[i]];
+    }
+    await updateMyState({ hand: nextHand }, true, {
+      sound: 'targetSelect',
+    });
+    await appendRoomLog(`🔀 ${me.name} が手札（${nextHand.length}枚）をシャッフルしました`);
+  };
+
+  // ガチンコ・ジャッジ（GJ）開始
+  const handleStartGachinkoJudge = async () => {
+    if (!me || !opponent || isSpectator) return;
+    if (deck.length === 0 && (opponent.deck?.length || 0) === 0) {
+      return alert('両プレイヤーの山札がありません');
+    }
+    await applyRoomUpdate((latest) => {
+      const pMe = latest.players?.[myPlayerId];
+      const pOpp = opponent ? latest.players?.[opponent.id] : null;
+      if (!pMe || !pOpp) return latest;
+
+      const myDeck = [...(pMe.deck || [])];
+      const oppDeck = [...(pOpp.deck || [])];
+      const myTop = myDeck.shift() || null;
+      const oppTop = oppDeck.shift() || null;
+
+      return {
+        ...latest,
+        players: {
+          ...latest.players,
+          [myPlayerId]: { ...pMe, deck: myDeck },
+          [opponent.id]: { ...pOpp, deck: oppDeck },
+        },
+        gachinkoJudge: {
+          id: `gj-${Date.now()}`,
+          startedBy: pMe.name,
+          cards: {
+            [myPlayerId]: myTop ? { ...myTop, faceUp: true } : null,
+            [opponent.id]: oppTop ? { ...oppTop, faceUp: true } : null,
+          },
+        },
+      };
+    });
+    await appendRoomLog(`⚔️ ${me.name} がガチンコ・ジャッジを開始！`);
+  };
+
+  // ガチンコ・ジャッジでめくった自分のカードを山札の下に送る
+  const handleReturnGachinkoCardToBottom = async () => {
+    if (!me || isSpectator || !room?.gachinkoJudge) return;
+    const myRevealed = room.gachinkoJudge.cards?.[myPlayerId];
+    if (!myRevealed) return;
+
+    await applyRoomUpdate((latest) => {
+      const gj = latest.gachinkoJudge;
+      const pMe = latest.players?.[myPlayerId];
+      if (!gj || !pMe) return latest;
+
+      const returnedCard: BattleCardInstance = {
+        ...myRevealed,
+        faceUp: false,
+        tapped: false,
+      };
+      const nextCards = {
+        ...gj.cards,
+        [myPlayerId]: null,
+      };
+      const allResolved = Object.values(nextCards).every((c) => c === null);
+
+      return {
+        ...latest,
+        players: {
+          ...latest.players,
+          [myPlayerId]: {
+            ...pMe,
+            deck: [...(pMe.deck || []), returnedCard],
+          },
+        },
+        gachinkoJudge: allResolved ? null : { ...gj, cards: nextCards },
+      };
+    });
+    await appendRoomLog(`⬇️ ${me.name} がGJでめくったカードを山札の下に送りました`);
   };
 
   const handleExecuteRevolutionChange = async (targetCard: BattleCardInstance) => {
@@ -5132,6 +5252,14 @@ const handleAttackDeclare = async (
               <>
                 <button
                   type="button"
+                  onClick={handleStartGachinkoJudge}
+                  title="ガチンコ・ジャッジ"
+                  className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 rounded text-[11px] font-black whitespace-nowrap shrink-0 shadow"
+                >
+                  ⚔️ GJ
+                </button>
+                <button
+                  type="button"
                   onClick={openHandRevealModal}
                   className="px-2 py-1 bg-fuchsia-700 hover:bg-fuchsia-600 border border-fuchsia-300/60 rounded text-[11px] font-extrabold whitespace-nowrap shrink-0"
                 >
@@ -5896,10 +6024,21 @@ const handleAttackDeclare = async (
         </div>
 
         <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-          <div className="text-[10px] text-slate-400 mb-1.5">
-            {isSpectator
-              ? `${me?.name || 'プレイヤー2'}の手札 (${hand.length}枚)`
-              : `自分の手札 (${hand.length}枚) - ミスんなよぉ`}
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <div className="text-[10px] text-slate-400">
+              {isSpectator
+                ? `${me?.name || 'プレイヤー2'}の手札 (${hand.length}枚)`
+                : `自分の手札 (${hand.length}枚) - ミスんなよぉ`}
+            </div>
+            {!isSpectator && hand.length > 1 && (
+              <button
+                type="button"
+                onClick={handleShuffleHand}
+                className="px-2 py-0.5 bg-sky-800 hover:bg-sky-700 border border-sky-400/50 rounded text-[10px] font-extrabold text-sky-100 shadow"
+              >
+                🔀 シャッフル
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap gap-2 min-h-[90px]">
             {hand.map((c) =>
@@ -7109,6 +7248,12 @@ const handleAttackDeclare = async (
                     cards: normalBattleZone.filter(
                       (c) => c.instanceId !== battleEvolutionBase.instanceId
                     ),
+                  },
+                  {
+                    key: 'superDimension' as const,
+                    label: '超次元ゾーン',
+                    colorClass: 'text-purple-300',
+                    cards: superDimension,
                   },
                 ] as const
               ).map((section) => (
@@ -8926,7 +9071,9 @@ const handleAttackDeclare = async (
               <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {superDimension.map((c) => {
                   const isPicked = selectedSdCard?.instanceId === c.instanceId;
-                  const disp = getEffectiveCardDisplay(c);
+                  const isPreviewBack = !!sdPreviewBackIds[c.instanceId];
+                  const disp = getEffectiveCardDisplay({ ...c, sdAwakened: isPreviewBack });
+                  const hasBackSide = Boolean(c.backImageUrl || c.backName);
                   return (
                     <div
                       key={c.instanceId}
@@ -8962,9 +9109,24 @@ const handleAttackDeclare = async (
                             横向きカード
                           </span>
                         )}
+                        {hasBackSide && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSdPreviewBackIds((prev) => ({
+                                ...prev,
+                                [c.instanceId]: !prev[c.instanceId],
+                              }));
+                            }}
+                            className="absolute top-2 right-2 z-10 px-2 py-1 rounded-lg bg-purple-700/95 hover:bg-purple-600 text-[10px] font-extrabold text-white border border-purple-300/70 shadow"
+                          >
+                            {isPreviewBack ? '🔄 表面へ' : '🔄 裏面確認'}
+                          </button>
+                        )}
                       </div>
                       <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {disp.name}
+                        {isPreviewBack ? `【裏面】${disp.name}` : disp.name}
                       </span>
                     </div>
                   );
@@ -8993,12 +9155,28 @@ const handleAttackDeclare = async (
                     🔍 拡大確認
                   </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     onClick={() => handleDeployFromSuperDimension(selectedSdCard)}
                     className="w-full py-2.5 bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:from-purple-500 hover:to-amber-400 text-white rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
                   >
                     🌌 バトルゾーンに出す！
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = selectedSdCard;
+                      setSdOpen(false);
+                      setSelectedSdCard(null);
+                      setEvolutionBuilder({
+                        evolvingCard: target,
+                        fromZone: 'superDimension',
+                        activeTab: 'battleZone',
+                        selectedMaterials: [],
+                      });
+                    }}
+                    className="w-full py-2.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white border border-amber-300/70 rounded-xl text-xs sm:text-sm font-extrabold shadow-lg"
+                  >
+                    🧬 進化して場に出す
                   </button>
                   <button
                     onClick={() => {
@@ -9101,16 +9279,23 @@ const handleAttackDeclare = async (
             ) : (
               <div className="overflow-x-auto overscroll-x-contain flex gap-3 sm:gap-4 py-2 px-3 items-center flex-1 min-h-0">
                 {oppSuperDimension.map((c) => {
-                  const disp = getEffectiveCardDisplay(c);
+                  const isPreviewBack = !!sdPreviewBackIds[c.instanceId];
+                  const disp = getEffectiveCardDisplay({ ...c, sdAwakened: isPreviewBack });
+                  const hasBackSide = Boolean(c.backImageUrl || c.backName);
                   return (
                     <div
                       key={c.instanceId}
-                      onClick={() => setInspectCard({ card: c, ownerName: opponent.name })}
+                      onClick={() =>
+                        setInspectCard({
+                          card: { ...c, sdAwakened: isPreviewBack },
+                          ownerName: opponent.name,
+                        })
+                      }
                       className={`cursor-pointer bg-slate-800 border-2 border-slate-700 hover:border-purple-400 rounded-2xl p-2 flex flex-col items-center justify-between h-full max-h-[50vh] sm:max-h-[54vh] ${
                         disp.isHorizontal ? 'aspect-[7/5]' : 'aspect-[5/7]'
                       } shrink-0 transition`}
                     >
-                      <div className="w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-xl bg-slate-950">
+                      <div className="relative w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-xl bg-slate-950">
                         {disp.imageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
@@ -9124,9 +9309,24 @@ const handleAttackDeclare = async (
                             {disp.name}
                           </div>
                         )}
+                        {hasBackSide && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSdPreviewBackIds((prev) => ({
+                                ...prev,
+                                [c.instanceId]: !prev[c.instanceId],
+                              }));
+                            }}
+                            className="absolute top-2 right-2 z-10 px-2 py-1 rounded-lg bg-purple-700/95 hover:bg-purple-600 text-[10px] font-extrabold text-white border border-purple-300/70 shadow"
+                          >
+                            {isPreviewBack ? '🔄 表面へ' : '🔄 裏面確認'}
+                          </button>
+                        )}
                       </div>
                       <span className="text-xs font-extrabold truncate w-full text-center mt-1.5 shrink-0">
-                        {disp.name}
+                        {isPreviewBack ? `【裏面】${disp.name}` : disp.name}
                       </span>
                     </div>
                   );
@@ -9136,6 +9336,100 @@ const handleAttackDeclare = async (
           </div>
         </div>
       )}
+
+      {/* ================= ガチンコ・ジャッジ（GJ）中央モーダル ================= */}
+      {room?.gachinkoJudge && opponent && (() => {
+        const myGjCard = room.gachinkoJudge.cards?.[myPlayerId] || null;
+        const oppGjCard = room.gachinkoJudge.cards?.[opponent.id] || null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+            <div className="bg-slate-900 border-2 border-amber-400 rounded-2xl p-4 sm:p-6 max-w-2xl w-full space-y-4 shadow-2xl text-white">
+              <div className="text-center space-y-1">
+                <h3 className="text-base sm:text-lg font-black text-amber-300">
+                  ⚔️ ガチンコ・ジャッジ！（{room.gachinkoJudge.startedBy} が開始）
+                </h3>
+                <p className="text-xs text-slate-300">
+                  両者が「山札の下に送る」を押すと自動で閉じます
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:gap-5 items-stretch">
+                {/* 左：自分のカード */}
+                <div className="bg-slate-950/90 border border-sky-500/50 rounded-xl p-3 flex flex-col items-center justify-between space-y-3 min-h-[260px]">
+                  <span className="text-xs font-extrabold text-sky-300">
+                    自分（{me?.name || '自分'}）
+                  </span>
+                  {myGjCard ? (
+                    <>
+                      {myGjCard.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={myGjCard.imageUrl}
+                          alt={myGjCard.name}
+                          className="w-32 sm:w-40 aspect-[5/7] object-contain rounded-lg bg-black border border-slate-700"
+                        />
+                      ) : (
+                        <div className="w-32 sm:w-40 aspect-[5/7] bg-slate-800 rounded-lg flex items-center justify-center text-xs font-bold p-2 text-center">
+                          {myGjCard.name}
+                        </div>
+                      )}
+                      <div className="text-xs sm:text-sm font-extrabold text-center line-clamp-2">
+                        {myGjCard.name}
+                      </div>
+                      {!isSpectator && (
+                        <button
+                          type="button"
+                          onClick={handleReturnGachinkoCardToBottom}
+                          className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-xs font-extrabold shadow"
+                        >
+                          ⬇️ 山札の下に送る
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <div className="my-auto text-xs font-bold text-slate-400">
+                      ✅ 山札の下へ送りました
+                    </div>
+                  )}
+                </div>
+
+                {/* 右：相手のカード */}
+                <div className="bg-slate-950/90 border border-rose-500/50 rounded-xl p-3 flex flex-col items-center justify-between space-y-3 min-h-[260px]">
+                  <span className="text-xs font-extrabold text-rose-300">
+                    相手（{opponent.name}）
+                  </span>
+                  {oppGjCard ? (
+                    <>
+                      {oppGjCard.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={oppGjCard.imageUrl}
+                          alt={oppGjCard.name}
+                          className="w-32 sm:w-40 aspect-[5/7] object-contain rounded-lg bg-black border border-slate-700"
+                        />
+                      ) : (
+                        <div className="w-32 sm:w-40 aspect-[5/7] bg-slate-800 rounded-lg flex items-center justify-center text-xs font-bold p-2 text-center">
+                          {oppGjCard.name}
+                        </div>
+                      )}
+                      <div className="text-xs sm:text-sm font-extrabold text-center line-clamp-2">
+                        {oppGjCard.name}
+                      </div>
+                      <div className="text-[11px] text-slate-400 py-2">
+                        相手の操作待ち...
+                      </div>
+                    </>
+                  ) : (
+                    <div className="my-auto text-xs font-bold text-slate-400">
+                      ✅ 山札の下へ送りました
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {/* ================= 任意クリーチャーへの封印追加モーダル（山札／手札選択） ================= */}
       {sealAttachModal && !isSpectator && (
         <div
@@ -10006,3 +10300,5 @@ export default function BattleRoomPage() {
     </Suspense>
   );
 }
+
+
