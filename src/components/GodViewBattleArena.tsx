@@ -175,7 +175,7 @@ const ShieldCardView: React.FC<{
   // 裏向きシールド：画像ファイルがあればそれを表示、なければ従来のフォールバック枠
   if (resolvedImg && !imgError) {
     return (
-      <div className="relative w-12 h-16 sm:w-14 sm:h-20 rounded-lg overflow-hidden border border-indigo-300/60 shadow-md bg-slate-900">
+      <div className="dm-shield-card relative w-12 h-16 sm:w-14 sm:h-20 rounded-lg overflow-hidden border border-indigo-300/60 shadow-md bg-slate-900">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={resolvedImg}
@@ -188,7 +188,7 @@ const ShieldCardView: React.FC<{
   }
 
   return (
-    <div className="w-12 h-16 sm:w-14 sm:h-20 rounded-lg bg-indigo-950/90 border border-indigo-400/50 flex items-center justify-center text-[10px] font-bold text-indigo-200 shadow-md">
+    <div className="dm-shield-card w-12 h-16 sm:w-14 sm:h-20 rounded-lg bg-indigo-950/90 border border-indigo-400/50 flex items-center justify-center text-[10px] font-bold text-indigo-200 shadow-md">
       裏向き
     </div>
   );
@@ -237,8 +237,8 @@ const ShieldSlotStackView: React.FC<{
     <div
       onClick={() => onClickSlot(topCard)}
       title={`${group.slot}: ${tooltipTitle}${isAnyTapped ? '（横向き）' : ''}`}
-      className={`relative cursor-pointer transition-transform duration-200 hover:-translate-y-1.5 hover:scale-105 rounded-lg shrink-0 ${
-        isAnyTapped ? 'rotate-90 mx-2 opacity-90' : ''
+      className={`dm-shield-slot relative cursor-pointer transition-transform duration-200 hover:-translate-y-1.5 hover:scale-105 rounded-lg shrink-0 ${
+        isAnyTapped ? 'dm-card-tapped rotate-90 mx-2 opacity-90' : ''
       } ${hasOverlay ? 'mr-1.5 mt-1' : ''} ${
         isAttackTarget
           ? 'ring-4 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.95)] animate-pulse -translate-y-1.5'
@@ -340,6 +340,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
 
   // PCブラウザ等でのページ全体の上下スクロール・オーバースクロールを完全固定
   useEffect(() => {
+    const mobileQuery = window.matchMedia('(max-width: 639px)');
     const prevHtmlOverflow = document.documentElement.style.overflow;
     const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
     const prevBodyOverflow = document.body.style.overflow;
@@ -350,7 +351,11 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
     document.documentElement.style.overscrollBehavior = 'none';
     document.body.style.overflow = 'hidden';
     document.body.style.overscrollBehavior = 'none';
-    document.body.style.touchAction = 'none';
+    const updateTouchAction = () => {
+      document.body.style.touchAction = mobileQuery.matches ? 'auto' : 'none';
+    };
+    updateTouchAction();
+    mobileQuery.addEventListener('change', updateTouchAction);
 
     const preventWheelScroll = (e: WheelEvent) => {
       const target = e.target as HTMLElement | null;
@@ -362,6 +367,14 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
           return;
         }
       }
+      const mobileArena = target?.closest('.dm-arena-root') as HTMLElement | null;
+      if (
+        mobileQuery.matches &&
+        mobileArena &&
+        mobileArena.scrollHeight > mobileArena.clientHeight
+      ) {
+        return;
+      }
       e.preventDefault();
     };
 
@@ -369,6 +382,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
 
     return () => {
       window.removeEventListener('wheel', preventWheelScroll);
+      mobileQuery.removeEventListener('change', updateTouchAction);
       document.documentElement.style.overflow = prevHtmlOverflow;
       document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
       document.body.style.overflow = prevBodyOverflow;
@@ -400,12 +414,12 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
   };
 
   return (
-    <div className="fixed inset-x-0 bottom-0 top-12 sm:top-14 w-screen bg-slate-950 text-white overflow-hidden overscroll-none touch-none flex flex-col justify-between select-none">
+    <div className="dm-arena-root fixed inset-x-0 bottom-0 top-12 sm:top-14 w-screen bg-slate-950 text-white overflow-hidden overscroll-none touch-none flex flex-col justify-between select-none">
       {/* 左端のコンパクトな「メニュー」ボタン */}
       <button
         type="button"
         onClick={() => openZoneModal('me', 'deckOps')}
-        className="fixed left-3 top-1/2 -translate-y-1/2 z-40 flex flex-col items-center justify-center gap-1 px-2.5 py-3.5 rounded-xl bg-slate-900/95 hover:bg-indigo-600 border border-indigo-400/60 shadow-xl shadow-indigo-950/70 backdrop-blur-md transition-all active:scale-95"
+        className="dm-arena-menu-button fixed left-3 top-1/2 -translate-y-1/2 z-40 flex flex-col items-center justify-center gap-1 px-2.5 py-3.5 rounded-xl bg-slate-900/95 hover:bg-indigo-600 border border-indigo-400/60 shadow-xl shadow-indigo-950/70 backdrop-blur-md transition-all active:scale-95"
         title="山札操作・ゾーン一覧メニューを開く"
       >
         <span className="text-base leading-none">☰</span>
@@ -416,7 +430,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
 
       {/* シールド複数選択モード中の操作バー */}
       {deckActions.isMultiShieldSelecting && (
-        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-40 flex flex-wrap items-center gap-2 px-4 py-2 rounded-2xl bg-sky-950/95 border border-sky-400/70 shadow-2xl backdrop-blur-md">
+        <div className="dm-multishield-toolbar fixed top-24 left-1/2 -translate-x-1/2 z-40 flex flex-wrap items-center gap-2 px-4 py-2 rounded-2xl bg-sky-950/95 border border-sky-400/70 shadow-2xl backdrop-blur-md">
           <span className="text-xs font-extrabold text-sky-200">
             🛡️ シールド複数選択中（{selectedShieldIds.length}枚選択）
           </span>
@@ -545,11 +559,11 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
       )}
 
       {/* 上部エリア：相手のマナゾーン（最上部ヘッダーと重ならない余白を確保） */}
-      <div className="relative z-30 w-full max-w-[1280px] mx-auto px-12 sm:px-16 pt-10 sm:pt-12 pb-1 shrink-0">
-        <div className="rounded-xl bg-rose-950/65 border border-rose-500/40 px-3 py-1.5 flex items-center justify-between gap-2 overflow-hidden">
+      <div className="dm-opponent-mana w-full relative z-30 max-w-[1280px] mx-auto px-12 sm:px-16 pt-10 sm:pt-12 pb-1 shrink-0">
+        <div className="dm-zone-panel rounded-xl bg-rose-950/65 border border-rose-500/40 px-3 py-1.5 flex items-center justify-between gap-2 overflow-hidden">
           <div
             data-allow-scroll="true"
-            className={`flex items-center gap-2.5 overflow-x-auto overflow-y-hidden flex-1 py-0.5 ${HIDE_SCROLLBAR_CLASS}`}
+            className={`dm-opponent-mana-scroll flex items-center gap-2.5 overflow-x-auto overflow-y-hidden flex-1 py-0.5 ${HIDE_SCROLLBAR_CLASS}`}
           >
             <span className="shrink-0 text-xs font-extrabold text-rose-300 px-2.5 py-1 rounded-lg bg-rose-900/85 border border-rose-500/30">
               相手マナ ({opponent.manaZone.length})
@@ -558,18 +572,20 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
             {opponent.manaZone.length === 0 ? (
               <span className="text-[11px] text-slate-400">0枚</span>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="dm-opponent-mana-cards flex items-center gap-1.5">
                 {opponent.manaZone.map((card) => (
                   <div
                     key={card.instanceId}
                     onClick={() => onSelectCard(card, 'mana', 'opponent')}
                     title={`${card.name}${card.tapped ? '（タップ中）' : ''}`}
-                    className={`cursor-pointer shrink-0 flex items-center justify-center transition-all duration-150 ${
+                    className={`dm-mana-card cursor-pointer shrink-0 flex items-center justify-center transition-all duration-150 ${
+                      card.tapped ? 'dm-card-tapped' : ''
+                    } ${
                       card.tapped ? 'w-16 h-16' : 'w-12 h-16'
                     }`}
                   >
                     <div
-                      className={`transition-transform duration-150 ${
+                      className={`dm-mana-card-visual transition-transform duration-150 ${
                         card.tapped ? 'rotate-90 opacity-65 brightness-75' : ''
                       }`}
                     >
@@ -587,16 +603,16 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
       </div>
 
       {/* 中央エリア：神様視点（CSS 3D パース）プレイマット */}
-      <div className="relative z-10 flex-1 w-full flex items-center justify-center px-12 sm:px-16 py-0.5 min-h-0 [perspective:1400px]">
+      <div className="dm-battlefield relative z-10 flex-1 w-full flex items-center justify-center px-12 sm:px-16 py-0.5 min-h-0 [perspective:1400px]">
         <div
-          className="relative w-full max-w-[1280px] h-full max-h-[52vh] rounded-3xl border-2 border-indigo-400/40 bg-gradient-to-b from-slate-900 via-indigo-950/70 to-slate-900 shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col justify-between px-6 sm:px-10 py-2"
+          className="dm-battlefield-board relative w-full max-w-[1280px] h-full max-h-[52vh] rounded-3xl border-2 border-indigo-400/40 bg-gradient-to-b from-slate-900 via-indigo-950/70 to-slate-900 shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col justify-between px-6 sm:px-10 py-2"
           style={{
             transform: 'rotateX(14deg)',
             transformStyle: 'preserve-3d',
           }}
         >
           {/* 中央センターライン */}
-          <div className="pointer-events-none absolute inset-x-12 top-1/2 -translate-y-1/2 border-t border-dashed border-indigo-300/25 flex items-center justify-center">
+          <div className="dm-battlefield-divider pointer-events-none absolute inset-x-12 top-1/2 -translate-y-1/2 border-t border-dashed border-indigo-300/25 flex items-center justify-center">
             <span className="px-3 py-0.5 rounded-full bg-slate-950/85 border border-indigo-400/30 text-[10px] tracking-widest text-indigo-300/70">
               BATTLE FIELD
             </span>
@@ -608,20 +624,20 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
               ・右上：相手シールド列（S1〜S5 スロット重ね対応）
               ・中央奥：相手バトルゾーン
              ----------------------------------------------------------------- */}
-          <div className="relative flex flex-col justify-center z-10 min-h-[156px]">
+          <div className="dm-arena-side dm-opponent-side relative flex flex-col justify-center z-10 min-h-[156px]">
             {/* 相手山札・墓地（左上） */}
-            <div className="absolute left-0 top-0 flex flex-row gap-2 z-20">
+            <div className="dm-opponent-zone-controls absolute left-0 top-0 flex flex-row gap-2 z-20">
               <button
                 type="button"
                 onClick={() => openZoneModal('opponent', 'graveyard')}
-                className="w-12 h-14 rounded-lg bg-slate-800/90 border border-purple-400/40 flex flex-col items-center justify-center text-[10px] hover:border-purple-300"
+                className="dm-zone-pile w-12 h-14 rounded-lg bg-slate-800/90 border border-purple-400/40 flex flex-col items-center justify-center text-[10px] hover:border-purple-300"
               >
                 <span className="text-purple-300 font-bold">墓地</span>
                 <span className="text-xs font-extrabold">
                   {opponent.graveyard.length}
                 </span>
               </button>
-              <div className="w-12 h-14 rounded-lg bg-indigo-950 border border-indigo-400/50 flex flex-col items-center justify-center text-[10px]">
+              <div className="dm-zone-pile w-12 h-14 rounded-lg bg-indigo-950 border border-indigo-400/50 flex flex-col items-center justify-center text-[10px]">
                 <span className="text-indigo-300 font-bold">山札</span>
                 <span className="text-xs font-extrabold">
                   {opponent.deckCount}
@@ -630,7 +646,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
             </div>
 
             {/* 相手シールド列（右上） */}
-            <div className="absolute right-0 top-0 flex items-center justify-end gap-1.5 sm:gap-2 z-20">
+            <div className="dm-shield-row dm-opponent-shields absolute right-0 top-0 flex items-center justify-end gap-1.5 sm:gap-2 z-20">
               {oppShieldGroups.length === 0 ? (
                 <span className="text-[11px] text-slate-500 px-2 py-1">
                   相手シールド 0枚
@@ -664,7 +680,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
             {/* 相手バトルゾーン（中央奥・大きめクリーチャー） */}
             <div
               data-allow-scroll="true"
-              className={`flex items-center justify-start sm:justify-center gap-5 sm:gap-7 min-h-[208px] sm:min-h-[224px] px-16 sm:px-36 pt-5 pb-4 overflow-x-auto ${HIDE_SCROLLBAR_CLASS}`}
+              className={`dm-battle-row dm-opponent-battle-row flex items-center justify-start sm:justify-center gap-5 sm:gap-7 min-h-[208px] sm:min-h-[224px] px-16 sm:px-36 pt-5 pb-4 overflow-x-auto ${HIDE_SCROLLBAR_CLASS}`}
             >
               {opponent.battleZone.map((card) => {
                 const isSelectedAttackTarget =
@@ -675,7 +691,9 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
                   <div
                     key={card.instanceId}
                     onClick={() => onSelectCard(card, 'battle', 'opponent')}
-                    className={`relative shrink-0 cursor-pointer transition-transform duration-200 hover:scale-[1.38] scale-125 sm:scale-[1.32] ${
+                    className={`dm-arena-card relative shrink-0 cursor-pointer transition-transform duration-200 hover:scale-[1.38] scale-125 sm:scale-[1.32] ${
+                      card.tapped ? 'dm-card-tapped' : ''
+                    } ${
                       card.tapped ? 'rotate-90 mx-7' : 'mx-3.5'
                     } ${
                       isSelectedAttackTarget
@@ -706,17 +724,19 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
               ・左下：自分シールド列（S1〜S5 スロット重ね対応）
               ・右下：自分墓地・山札
              ----------------------------------------------------------------- */}
-          <div className="relative flex flex-col justify-center z-10 min-h-[156px]">
+          <div className="dm-arena-side dm-player-side relative flex flex-col justify-center z-10 min-h-[156px]">
             {/* 自分バトルゾーン（中央手前・大きめクリーチャー） */}
             <div
               data-allow-scroll="true"
-              className={`flex items-center justify-start sm:justify-center gap-5 sm:gap-7 min-h-[208px] sm:min-h-[224px] px-16 sm:px-36 pt-5 pb-4 overflow-x-auto ${HIDE_SCROLLBAR_CLASS}`}
+              className={`dm-battle-row dm-player-battle-row flex items-center justify-start sm:justify-center gap-5 sm:gap-7 min-h-[208px] sm:min-h-[224px] px-16 sm:px-36 pt-5 pb-4 overflow-x-auto ${HIDE_SCROLLBAR_CLASS}`}
             >
               {me.battleZone.map((card) => (
                 <div
                   key={card.instanceId}
                   onClick={() => onSelectCard(card, 'battle', 'me')}
-                  className={`shrink-0 cursor-pointer transition-transform duration-200 hover:scale-[1.38] scale-125 sm:scale-[1.32] ${
+                  className={`dm-arena-card shrink-0 cursor-pointer transition-transform duration-200 hover:scale-[1.38] scale-125 sm:scale-[1.32] ${
+                    card.tapped ? 'dm-card-tapped' : ''
+                  } ${
                     card.tapped ? 'rotate-90 mx-7' : 'mx-3.5'
                   }`}
                 >
@@ -726,7 +746,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
             </div>
 
             {/* 自分シールド列（左下） */}
-            <div className="absolute left-0 bottom-0 flex items-center justify-start gap-1.5 sm:gap-2 z-20">
+            <div className="dm-shield-row dm-player-shields absolute left-0 bottom-0 flex items-center justify-start gap-1.5 sm:gap-2 z-20">
               {myShieldGroups.length === 0 ? (
                 <span className="text-[11px] text-slate-500 px-2 py-1">
                   シールド 0枚
@@ -752,11 +772,11 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
             </div>
 
             {/* 自分山札・墓地（右下） */}
-            <div className="absolute right-0 bottom-0 flex flex-row gap-2 z-20">
+            <div className="dm-player-zone-controls absolute right-0 bottom-0 flex flex-row gap-2 z-20">
               <button
                 type="button"
                 onClick={() => openZoneModal('me', 'graveyard')}
-                className="w-12 h-14 rounded-lg bg-slate-800/95 hover:bg-slate-700 border border-purple-400/50 flex flex-col items-center justify-center text-[10px] transition"
+                className="dm-zone-pile w-12 h-14 rounded-lg bg-slate-800/95 hover:bg-slate-700 border border-purple-400/50 flex flex-col items-center justify-center text-[10px] transition"
               >
                 <span className="text-purple-300 font-bold">墓地</span>
                 <span className="text-xs font-extrabold">
@@ -766,7 +786,7 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
               <button
                 type="button"
                 onClick={() => openZoneModal('me', 'deckOps')}
-                className="w-13 h-14 rounded-lg bg-indigo-900/95 hover:bg-indigo-800 border-2 border-indigo-400/70 shadow-md flex flex-col items-center justify-center text-[10px] transition"
+                className="dm-zone-pile w-13 h-14 rounded-lg bg-indigo-900/95 hover:bg-indigo-800 border-2 border-indigo-400/70 shadow-md flex flex-col items-center justify-center text-[10px] transition"
                 title="クリックで山札操作メニューを開く"
               >
                 <span className="text-indigo-200 font-bold">山札</span>
@@ -778,8 +798,8 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
       </div>
 
       {/* 下部エリア①：自分のマナゾーン（「マナ」ボタンタップで拡大一覧／カード1タップで即タップ） */}
-      <div className="w-full max-w-[1280px] mx-auto px-12 sm:px-16 pt-0.5 z-20 shrink-0">
-        <div className="rounded-xl bg-emerald-950/70 border border-emerald-500/35 px-3 py-1.5 flex items-center justify-between gap-2 overflow-hidden">
+      <div className="dm-player-mana w-full max-w-[1280px] mx-auto px-12 sm:px-16 pt-0.5 z-20 shrink-0">
+        <div className="dm-zone-panel rounded-xl bg-emerald-950/70 border border-emerald-500/35 px-3 py-1.5 flex items-center justify-between gap-2 overflow-hidden">
           <div
             data-allow-scroll="true"
             className={`flex items-center gap-2.5 overflow-x-auto overflow-y-hidden flex-1 py-0.5 ${HIDE_SCROLLBAR_CLASS}`}
@@ -793,18 +813,20 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
               マナ ({me.manaZone.length})
             </button>
 
-            <div className="flex items-center gap-1.5">
+            <div className="dm-player-mana-cards flex items-center gap-1.5">
               {me.manaZone.map((card) => (
                 <div
                   key={card.instanceId}
                   onClick={() => onToggleManaTap(card)}
                   title={`${card.name}（クリックで即タップ / アンタップ）`}
-                  className={`shrink-0 flex items-center justify-center cursor-pointer transition-all duration-150 ${
+                  className={`dm-mana-card shrink-0 flex items-center justify-center cursor-pointer transition-all duration-150 ${
+                    card.tapped ? 'dm-card-tapped' : ''
+                  } ${
                     card.tapped ? 'w-16 h-16' : 'w-12 h-16'
                   }`}
                 >
                   <div
-                    className={`transition-transform duration-150 ${
+                    className={`dm-mana-card-visual transition-transform duration-150 ${
                       card.tapped ? 'rotate-90 opacity-65 brightness-75' : ''
                     }`}
                   >
@@ -818,20 +840,20 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
       </div>
 
       {/* 下部エリア②：自分の手札 */}
-      <div className="w-full max-w-[1280px] mx-auto px-12 sm:px-16 py-1.5 z-20 shrink-0">
+      <div className="dm-player-hand w-full max-w-[1280px] mx-auto px-12 sm:px-16 py-1.5 z-20 shrink-0">
         <div
           data-allow-scroll="true"
-          className={`rounded-xl bg-sky-950/70 border border-sky-500/35 px-3 py-1.5 flex items-center gap-2.5 overflow-x-auto overflow-y-hidden ${HIDE_SCROLLBAR_CLASS}`}
+          className={`dm-zone-panel rounded-xl bg-sky-950/70 border border-sky-500/35 px-3 py-1.5 flex items-center gap-2.5 overflow-x-auto overflow-y-hidden ${HIDE_SCROLLBAR_CLASS}`}
         >
           <span className="shrink-0 text-xs font-extrabold text-sky-300 px-2.5 py-1 rounded-lg bg-sky-900/85 border border-sky-500/30">
             手札 ({me.hand.length})
           </span>
-          <div className="flex items-center gap-2">
+          <div className="dm-hand-card-list flex items-center gap-2">
             {me.hand.map((card) => (
               <div
                 key={card.instanceId}
                 onClick={() => onSelectCard(card, 'hand', 'me')}
-                className="cursor-pointer shrink-0 transition-transform hover:-translate-y-1.5 hover:scale-105"
+                className="dm-hand-card cursor-pointer shrink-0 transition-transform hover:-translate-y-1.5 hover:scale-105"
               >
                 {renderCardThumbnail(card, { size: 'md' })}
               </div>
@@ -1013,8 +1035,11 @@ export const DuelMastersZoneModal: React.FC<ZoneModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
-      <div className="relative w-full max-w-4xl h-[78vh] max-h-[600px] rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-950 border-2 border-sky-400/50 shadow-2xl flex flex-col overflow-hidden">
+    <div
+      data-allow-scroll="true"
+      className="dm-zone-modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+    >
+      <div className="dm-zone-modal-panel relative w-full max-w-4xl h-[78vh] max-h-[600px] rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-950 border-2 border-sky-400/50 shadow-2xl flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-4 py-2.5 bg-sky-950/80 border-b border-sky-400/30 gap-2">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="px-2.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-xs font-extrabold text-sky-200">
@@ -1065,7 +1090,7 @@ export const DuelMastersZoneModal: React.FC<ZoneModalProps> = ({
         </div>
 
         <div className="flex-1 flex overflow-hidden">
-          <div className="w-28 sm:w-36 shrink-0 bg-slate-950/75 border-r border-sky-400/20 py-3 px-2 flex flex-col gap-2">
+          <div className="dm-zone-modal-sidebar w-28 sm:w-36 shrink-0 bg-slate-950/75 border-r border-sky-400/20 py-3 px-2 flex flex-col gap-2">
             {ZONE_TABS.map((tab) => {
               const count =
                 tab.key === 'deckOps'
@@ -1098,7 +1123,7 @@ export const DuelMastersZoneModal: React.FC<ZoneModalProps> = ({
 
           <div
             data-allow-scroll="true"
-            className="flex-1 p-4 sm:p-5 overflow-y-auto flex flex-col gap-3"
+            className="dm-zone-modal-content flex-1 p-4 sm:p-5 overflow-y-auto flex flex-col gap-3"
           >
             {activeTab === 'deckOps' ? (
               <div className="flex flex-col gap-5">

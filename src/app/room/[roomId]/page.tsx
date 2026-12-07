@@ -567,7 +567,7 @@ function BattleRoomContent() {
 
     return (
       <div
-        className={`relative ${dimensions} overflow-hidden rounded-md border border-slate-500 bg-slate-900 ${
+        className={`dm-arena-card-thumb relative ${dimensions} overflow-hidden rounded-md border border-slate-500 bg-slate-900 ${
           card.tapped && !options?.isShield && (!options?.size || options.size === 'md')
             ? 'rotate-90'
             : ''
@@ -591,7 +591,7 @@ function BattleRoomContent() {
   };
 
   return (
-    <div className="w-full max-w-none mx-0 min-h-screen bg-slate-950 text-white flex flex-col justify-between p-2 sm:p-4">
+    <div className="dm-room-container w-full max-w-none mx-0 min-h-screen bg-slate-950 text-white flex flex-col justify-between p-2 sm:p-4">
       <CutInOverlay event={room.cutIn} />
 
       {/* 相手クリーチャー対象指定カットイン（タップ時と同じ特大サイズで表示） */}
@@ -663,9 +663,9 @@ function BattleRoomContent() {
       )}
 
       {/* 上部バー（画面最上部に完全固定） */}
-      <header className="fixed top-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-700 shadow-lg">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-2">
-          <div className="flex items-center gap-1.5 shrink-0">
+      <header className="dm-mobile-header fixed top-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-700 shadow-lg">
+        <div className="dm-mobile-header__inner max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-2">
+          <div className="dm-mobile-header__info flex items-center gap-1.5 shrink-0">
             <span className="text-xs bg-slate-800 px-2 py-1 rounded font-mono font-bold text-amber-400">
               ID: {room.roomId}
             </span>
@@ -699,7 +699,7 @@ function BattleRoomContent() {
             </span>
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <div className="dm-mobile-header__actions flex items-center gap-1 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={async () => {
@@ -868,7 +868,7 @@ function BattleRoomContent() {
         </div>
       </header>
       {/* 固定ヘッダー分の余白 */}
-      <div className="h-14 sm:h-11 shrink-0" />
+      <div className="dm-mobile-header-spacer h-14 sm:h-11 shrink-0" />
 
       {/* 自分が相手に見せている手札の終了バー＆相手が指定したカードの確認 */}
       {!isSpectator && room.publicHandReveal && room.publicHandReveal.playerId === myPlayerId && (() => {
@@ -1092,8 +1092,8 @@ function BattleRoomContent() {
 
       {/* 攻撃先指定モード中の操作バー */}
       {!isSpectator && targetingAttacker && (
-        <div className="fixed inset-x-0 top-14 sm:top-16 z-[45] flex justify-center px-2 pointer-events-none">
-          <div className="pointer-events-auto my-1.5 max-w-full p-2.5 bg-rose-950/95 border-2 border-rose-400 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-xl">
+        <div className="dm-attack-target-bar fixed inset-x-0 top-14 sm:top-16 z-[45] flex justify-center px-2 pointer-events-none">
+          <div className="dm-attack-target-panel pointer-events-auto my-1.5 max-w-full p-2.5 bg-rose-950/95 border-2 border-rose-400 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-xl">
             <div className="space-y-0.5">
               <div className="text-amber-300 font-extrabold">
                 🎯 「{targetingAttacker.name}」の攻撃先を選択中（相手のシールド複数タップ または 相手クリーチャーをタップ）
@@ -1107,7 +1107,7 @@ function BattleRoomContent() {
                   : '未選択（攻撃先なしでそのまま攻撃宣言も可）'}
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="dm-attack-target-actions flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() =>
