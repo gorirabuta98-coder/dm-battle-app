@@ -11,6 +11,8 @@
 // ============================================================================
 
 import React, { useEffect, useState } from 'react';
+import { buildShieldSlots } from '@/types/battleRoom';
+import type { BattleCardInstance } from '@/types/battleRoom';
 
 // ★ここに入れたいシールド裏面画像のパスを指定してください（例: public/images/shield-back.png）
 export const SHIELD_BACK_IMAGE_URL = '/images/shield-back.jpg';
@@ -81,7 +83,7 @@ export interface BattleFieldProps {
   me: {
     name: string;
     battleZone: CardItem[];
-    shields: CardItem[];
+    shields: BattleCardInstance[];
     deckCount: number;
     graveyard: CardItem[];
     manaZone: CardItem[];
@@ -91,7 +93,7 @@ export interface BattleFieldProps {
   opponent: {
     name: string;
     battleZone: CardItem[];
-    shields: CardItem[];
+    shields: BattleCardInstance[];
     deckCount: number;
     graveyard: CardItem[];
     manaZone: CardItem[];
@@ -105,6 +107,9 @@ export interface BattleFieldProps {
     zone: 'battle' | 'hand' | 'mana' | 'graveyard' | 'shield' | 'superDimension',
     owner: 'me' | 'opponent'
   ) => void;
+  isTargetingAttack: boolean;
+  selectedTargetShieldIds: string[];
+  selectedTargetCreatureId: string | null;
   renderCardThumbnail: (
     card: CardItem,
     options?: {
@@ -128,37 +133,16 @@ interface ShieldSlotGroup {
   cards: CardItem[];
 }
 
-function groupShieldsIntoSlots(shields: CardItem[]): ShieldSlotGroup[] {
-  const baseCards: CardItem[] = [];
-  const overlayCards: CardItem[] = [];
-
-  for (const s of shields) {
-    if (s.shieldOverlaySlot) {
-      overlayCards.push(s);
-    } else {
-      baseCards.push(s);
-    }
-  }
-
-  const groups: ShieldSlotGroup[] = baseCards.map((c, idx) => ({
-    slot: `S${idx + 1}`,
-    cards: [c],
-  }));
-
-  for (const ov of overlayCards) {
-    const targetSlot = ov.shieldOverlaySlot!;
-    const found = groups.find((g) => g.slot === targetSlot);
-    if (found) {
-      found.cards.push(ov);
-    } else {
-      groups.push({
-        slot: targetSlot,
-        cards: [ov],
-      });
-    }
-  }
-
-  return groups;
+function groupShieldsIntoSlots(shields: BattleCardInstance[]): ShieldSlotGroup[] {
+  return buildShieldSlots(shields)
+    .filter((slot) => slot.baseCard || slot.faceUpOverlays.length > 0)
+    .map((slot) => ({
+      slot: slot.slot,
+      cards: [
+        ...(slot.baseCard ? [slot.baseCard] : []),
+        ...slot.faceUpOverlays,
+      ],
+    }));
 }
 
 // ----------------------------------------------------------------------------
@@ -218,6 +202,8 @@ const ShieldSlotStackView: React.FC<{
   slotIndex: number;
   isOpponent: boolean;
   selectedShieldIds: string[];
+  isTargetingAttack: boolean;
+  isAttackTarget: boolean;
   backImageUrl: string;
   renderCardThumbnail: BattleFieldProps['renderCardThumbnail'];
   onClickSlot: (topCard: CardItem) => void;
@@ -226,6 +212,8 @@ const ShieldSlotStackView: React.FC<{
   slotIndex,
   isOpponent,
   selectedShieldIds,
+  isTargetingAttack,
+  isAttackTarget,
   backImageUrl,
   renderCardThumbnail,
   onClickSlot,
@@ -252,11 +240,20 @@ const ShieldSlotStackView: React.FC<{
       className={`relative cursor-pointer transition-transform duration-200 hover:-translate-y-1.5 hover:scale-105 rounded-lg shrink-0 ${
         isAnyTapped ? 'rotate-90 mx-2 opacity-90' : ''
       } ${hasOverlay ? 'mr-1.5 mt-1' : ''} ${
-        isSelected
+        isAttackTarget
+          ? 'ring-4 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.95)] animate-pulse -translate-y-1.5'
+          : isTargetingAttack && isOpponent
+          ? 'ring-2 ring-rose-300/70'
+          : isSelected
           ? 'ring-2 ring-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.85)] -translate-y-1.5'
           : ''
       }`}
     >
+      {isAttackTarget && (
+        <span className="absolute -top-3 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full border border-rose-200 bg-rose-600 px-2 py-0.5 text-[9px] font-black text-white shadow-lg">
+          攻撃対象
+        </span>
+      )}
       {/* 最下層（ベースシールド） */}
       <div className={hasOverlay ? 'opacity-90' : ''}>
         <ShieldCardView
@@ -318,6 +315,9 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
   deckActions,
   onToggleManaTap,
   onSelectCard,
+  isTargetingAttack,
+  selectedTargetShieldIds,
+  selectedTargetCreatureId,
   renderCardThumbnail,
   shieldBackImageUrl = SHIELD_BACK_IMAGE_URL,
 }) => {
@@ -328,6 +328,15 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
   const selectedShieldIds = deckActions.selectedShieldIds;
   const myShieldGroups = groupShieldsIntoSlots(me.shields);
   const oppShieldGroups = groupShieldsIntoSlots(opponent.shields);
+  const selectedAttackShieldSlots = new Set(
+    oppShieldGroups
+      .filter((group) =>
+        group.cards.some((card) =>
+          selectedTargetShieldIds.includes(card.instanceId)
+        )
+      )
+      .map((group) => group.slot)
+  );
 
   // PCブラウザ等でのページ全体の上下スクロール・オーバースクロールを完全固定
   useEffect(() => {
@@ -634,6 +643,14 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
                     slotIndex={idx}
                     isOpponent={true}
                     selectedShieldIds={selectedShieldIds}
+                    isTargetingAttack={isTargetingAttack}
+                    isAttackTarget={
+                      isTargetingAttack &&
+                      (group.cards.some((card) =>
+                        selectedTargetShieldIds.includes(card.instanceId)
+                      ) ||
+                        selectedAttackShieldSlots.has(group.slot))
+                    }
                     backImageUrl={shieldBackImageUrl}
                     renderCardThumbnail={renderCardThumbnail}
                     onClickSlot={(topCard) =>
@@ -649,20 +666,37 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
               data-allow-scroll="true"
               className={`flex items-center justify-start sm:justify-center gap-5 sm:gap-7 min-h-[208px] sm:min-h-[224px] px-16 sm:px-36 pt-5 pb-4 overflow-x-auto ${HIDE_SCROLLBAR_CLASS}`}
             >
-              {opponent.battleZone.map((card) => (
-                <div
-                  key={card.instanceId}
-                  onClick={() => onSelectCard(card, 'battle', 'opponent')}
-                  className={`shrink-0 cursor-pointer transition-transform duration-200 hover:scale-[1.38] scale-125 sm:scale-[1.32] ${
-                    card.tapped ? 'rotate-90 mx-7' : 'mx-3.5'
-                  }`}
-                >
-                  {renderCardThumbnail(card, {
-                    isOpponent: true,
-                    size: 'lg',
-                  })}
-                </div>
-              ))}
+              {opponent.battleZone.map((card) => {
+                const isSelectedAttackTarget =
+                  isTargetingAttack &&
+                  selectedTargetCreatureId === card.instanceId;
+
+                return (
+                  <div
+                    key={card.instanceId}
+                    onClick={() => onSelectCard(card, 'battle', 'opponent')}
+                    className={`relative shrink-0 cursor-pointer transition-transform duration-200 hover:scale-[1.38] scale-125 sm:scale-[1.32] ${
+                      card.tapped ? 'rotate-90 mx-7' : 'mx-3.5'
+                    } ${
+                      isSelectedAttackTarget
+                        ? 'ring-4 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.95)] rounded-md animate-pulse'
+                        : isTargetingAttack
+                        ? 'ring-2 ring-rose-300/70 rounded-md'
+                        : ''
+                    }`}
+                  >
+                    {isSelectedAttackTarget && (
+                      <span className="absolute -top-3 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full border border-rose-200 bg-rose-600 px-2 py-0.5 text-[9px] font-black text-white shadow-lg">
+                        攻撃対象
+                      </span>
+                    )}
+                    {renderCardThumbnail(card, {
+                      isOpponent: true,
+                      size: 'lg',
+                    })}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -705,6 +739,8 @@ export const GodViewBattleArena: React.FC<BattleFieldProps> = ({
                     slotIndex={idx}
                     isOpponent={false}
                     selectedShieldIds={selectedShieldIds}
+                    isTargetingAttack={false}
+                    isAttackTarget={false}
                     backImageUrl={shieldBackImageUrl}
                     renderCardThumbnail={renderCardThumbnail}
                     onClickSlot={(topCard) =>

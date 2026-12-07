@@ -1092,40 +1092,42 @@ function BattleRoomContent() {
 
       {/* 攻撃先指定モード中の操作バー */}
       {!isSpectator && targetingAttacker && (
-        <div className="my-1.5 p-2.5 bg-rose-950/95 border-2 border-rose-400 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-xl">
-          <div className="space-y-0.5">
-            <div className="text-amber-300 font-extrabold">
-              🎯 「{targetingAttacker.name}」の攻撃先を選択中（相手のシールド複数タップ または 相手クリーチャーをタップ）
+        <div className="fixed inset-x-0 top-14 sm:top-16 z-[45] flex justify-center px-2 pointer-events-none">
+          <div className="pointer-events-auto my-1.5 max-w-full p-2.5 bg-rose-950/95 border-2 border-rose-400 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-xl">
+            <div className="space-y-0.5">
+              <div className="text-amber-300 font-extrabold">
+                🎯 「{targetingAttacker.name}」の攻撃先を選択中（相手のシールド複数タップ または 相手クリーチャーをタップ）
+              </div>
+              <div className="text-rose-200 text-[11px]">
+                選択中：
+                {selectedCreatureForBar
+                  ? `相手クリーチャー「${selectedCreatureForBar.name}」`
+                  : selectedShieldLabelsForBar.length > 0
+                  ? `シールド ${selectedShieldLabelsForBar.join('・')}`
+                  : '未選択（攻撃先なしでそのまま攻撃宣言も可）'}
+              </div>
             </div>
-            <div className="text-rose-200 text-[11px]">
-              選択中：
-              {selectedCreatureForBar
-                ? `相手クリーチャー「${selectedCreatureForBar.name}」`
-                : selectedShieldLabelsForBar.length > 0
-                ? `シールド ${selectedShieldLabelsForBar.join('・')}`
-                : '未選択（攻撃先なしでそのまま攻撃宣言も可）'}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  handleAttackDeclare(targetingAttacker, {
+                    shieldIds: selectedTargetShieldIds,
+                    creatureId: selectedTargetCreatureId,
+                  })
+                }
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white border border-yellow-300 rounded-lg text-xs font-extrabold shadow"
+              >
+                ⚔️ この攻撃先で攻撃宣言！
+              </button>
+              <button
+                type="button"
+                onClick={cancelAttackTargeting}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold"
+              >
+                キャンセル
+              </button>
             </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                handleAttackDeclare(targetingAttacker, {
-                  shieldIds: selectedTargetShieldIds,
-                  creatureId: selectedTargetCreatureId,
-                })
-              }
-              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white border border-yellow-300 rounded-lg text-xs font-extrabold shadow"
-            >
-              ⚔️ この攻撃先で攻撃宣言！
-            </button>
-            <button
-              type="button"
-              onClick={cancelAttackTargeting}
-              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold"
-            >
-              キャンセル
-            </button>
           </div>
         </div>
       )}
@@ -1314,6 +1316,9 @@ function BattleRoomContent() {
           if (manaCard) void toggleTap(manaCard, 'mana');
         }}
         onSelectCard={handleArenaSelectCard}
+        isTargetingAttack={!!targetingAttacker}
+        selectedTargetShieldIds={selectedTargetShieldIds}
+        selectedTargetCreatureId={selectedTargetCreatureId}
         deckActions={{
           onToggleMultiShieldSelect: () => {
             if (!isSpectator) handleToggleMultiShieldSelect();
