@@ -401,11 +401,41 @@
     padding: 8px !important;
   }
 
+  .dm-room-container .fixed.inset-0.dm-zone-modal-overlay {
+    align-items: center;
+    overflow: hidden;
+  }
+
   .dm-zone-modal-panel {
     height: calc(100dvh - 16px) !important;
     max-height: none !important;
     max-width: none;
     width: 100%;
+  }
+
+  .dm-room-container .dm-zone-modal-overlay > .dm-zone-modal-panel {
+    max-height: calc(100dvh - 16px) !important;
+    overflow: hidden !important;
+  }
+
+  .dm-zone-modal-header {
+    flex: 0 0 auto;
+    min-height: 56px;
+    padding: 6px 8px !important;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .dm-zone-modal-close {
+    align-items: center;
+    display: inline-flex;
+    flex: 0 0 auto;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 88px;
+    padding: 8px 10px !important;
+    white-space: nowrap;
   }
 
   .dm-zone-modal-sidebar {
@@ -424,6 +454,7 @@
   }
 
   .dm-zone-modal-content {
+    min-height: 0;
     min-width: 0;
     padding: 8px;
   }

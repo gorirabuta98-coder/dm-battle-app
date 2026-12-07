@@ -1038,9 +1038,17 @@ export const DuelMastersZoneModal: React.FC<ZoneModalProps> = ({
     <div
       data-allow-scroll="true"
       className="dm-zone-modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+      onClick={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          window.matchMedia('(max-width: 639px)').matches
+        ) {
+          onClose();
+        }
+      }}
     >
       <div className="dm-zone-modal-panel relative w-full max-w-4xl h-[78vh] max-h-[600px] rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-slate-950 border-2 border-sky-400/50 shadow-2xl flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-2.5 bg-sky-950/80 border-b border-sky-400/30 gap-2">
+        <div className="dm-zone-modal-header flex items-center justify-between px-4 py-2.5 bg-sky-950/80 border-b border-sky-400/30 gap-2">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="px-2.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-xs font-extrabold text-sky-200">
               {ZONE_TABS.find((t) => t.key === activeTab)?.label}
@@ -1083,7 +1091,7 @@ export const DuelMastersZoneModal: React.FC<ZoneModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="shrink-0 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-300/60 text-xs font-extrabold text-white shadow transition"
+            className="dm-zone-modal-close shrink-0 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-300/60 text-xs font-extrabold text-white shadow transition"
           >
             ← 戻る
           </button>
